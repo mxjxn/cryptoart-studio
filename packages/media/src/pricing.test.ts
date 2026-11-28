@@ -166,6 +166,117 @@ describe('mock payment gate', () => {
   });
 });
 
+describe('Base ETH self-pay', () => {
+  it('settles a mock Base ETH top-up when mock payment is allowed', async () => {
+    const store = createMemoryMediaStore();
+    const ethClient = {
+      async getTokenPriceForBytes({ byteCount }: { byteCount: number }) {
+        return { tokenPrice: byteCount > 100 ? '0.00002' : '0.000001', token: 'base-eth' };
+      },
+      async getTurboCryptoWallets() {
+        return { 'base-eth': '0x6A0A10FFD285c971B841bee8892878c0d583Bf67' };
+      },
+      async submitFundTransaction() {
+        throw new Error('should not submit mock funds');
+      },
+    };
+    const router = createMediaRouter({
+      store,
+      payTo,
+      allowMockPayment: true,
+      costSource: stubCost(),
+      creditDestination: 'studio-turbo-dest',
+      ethPriceClient: ethClient,
+    });
+    const bytes = new Uint8Array([9, 9, 9]);
+    const quoted = await router.handle({
+      method: 'POST',
+      pathname: '/quote',
+      headers: {},
+      payer,
+      body: { files: [{ name: 'a.png', mimeType: 'image/png', size: bytes.byteLength, sha256: contentHash(bytes) }] },
+    });
+    expect(quoted.status).toBe(402);
+    const quote = (quoted.body as { quote: { idempotencyKey: string; nativePayment?: { token: string } } }).quote;
+    expect(quote.nativePayment?.token).toBe('base-eth');
+    const paid = await router.handle({
+      method: 'POST',
+      pathname: '/jobs',
+      headers: {},
+      payer,
+      body: {
+        idempotencyKey: quote.idempotencyKey,
+        paymentMode: 'base-eth',
+        fundTxId: 'mock:base-eth',
+      },
+    });
+    expect(paid.status).toBe(200);
+    const job = (paid.body as { job: { status: string; payment: { mode?: string; asset: string } } }).job;
+    expect(job.status).toBe('paid');
+    expect(job.payment.mode).toBe('base-eth');
+    expect(job.payment.asset).toBe('base-eth');
+  });
+
+  it('verifies a live Turbo fund transaction before marking paid', async () => {
+    const store = createMemoryMediaStore();
+    const ethClient = {
+      async getTokenPriceForBytes() {
+        return { tokenPrice: '0.00001', token: 'base-eth' };
+      },
+      async getTurboCryptoWallets() {
+        return { 'base-eth': '0x6A0A10FFD285c971B841bee8892878c0d583Bf67' };
+      },
+      async submitFundTransaction({ txId }: { txId: string }) {
+        return {
+          id: txId,
+          quantity: '100000000000000',
+          owner: payer,
+          winc: '999999999999999',
+          token: 'base-eth',
+          status: 'confirmed' as const,
+          recipient: 'studio-turbo-dest',
+        };
+      },
+    };
+    const router = createMediaRouter({
+      store,
+      payTo,
+      allowMockPayment: false,
+      facilitator: {
+        kind: 'http',
+        async verify() { return { valid: false }; },
+        async settle() { return { success: false }; },
+      },
+      costSource: stubCost(),
+      creditDestination: 'studio-turbo-dest',
+      ethPriceClient: ethClient,
+    });
+    const bytes = new Uint8Array([1]);
+    const quoted = await router.handle({
+      method: 'POST',
+      pathname: '/quote',
+      headers: {},
+      body: { files: [{ name: 'a.png', mimeType: 'image/png', size: 1, sha256: contentHash(bytes) }] },
+    });
+    const quote = (quoted.body as { quote: { idempotencyKey: string; arweaveWinston: string; nativePayment: { tokenAmount: string } } }).quote;
+    const paid = await router.handle({
+      method: 'POST',
+      pathname: '/jobs',
+      headers: {},
+      payer,
+      body: {
+        idempotencyKey: quote.idempotencyKey,
+        quote,
+        paymentMode: 'base-eth',
+        fundTxId: '0xfunded',
+      },
+    });
+    expect(paid.status).toBe(201);
+    expect((paid.body as { job: { payment: { status: string; settlementTx?: string } } }).job.payment.status).toBe('turbo-fund');
+    expect((paid.body as { job: { payment: { settlementTx?: string } } }).job.payment.settlementTx).toBe('0xfunded');
+  });
+});
+
 describe('quote handoff', () => {
   it('pays a quote saved for the signed-in artist on another router instance', async () => {
     const store = createMemoryMediaStore();

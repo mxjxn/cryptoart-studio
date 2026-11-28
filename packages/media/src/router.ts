@@ -3,10 +3,17 @@ import { pinnedMediaForMint } from './pin';
 import { isMockPaymentHeader } from './paymentPolicy';
 import { METADATA_ALLOWANCE_BYTES } from './quote';
 import { quoteTurboBundle, quoteTurboUploadCost, type UploadCostSource } from './turboCost';
+import {
+  BASE_ETH_TOKEN,
+  isMockBaseEthPayment,
+  quoteTurboEthBundle,
+  submitTurboFundTransaction,
+  type TurboEthPriceClient,
+} from './turboNative';
 import { createMockFacilitator, requirementFromQuote, usdcEip712Domain } from './x402';
 import { createSimulatedArweave, metadataObject } from './arweave';
 import { createMemoryMediaStore, type MediaStore } from './store';
-import type { ArweaveAdapter, Facilitator, FileQuoteInput, UploadJob, UploadQuote } from './types';
+import type { ArweaveAdapter, Facilitator, FileQuoteInput, NativePaymentQuote, UploadJob, UploadPaymentMode, UploadQuote } from './types';
 
 type MediaRequest = {
   method: string;
@@ -63,6 +70,18 @@ function isFileQuote(value: unknown): value is FileQuoteInput {
     && file.sha256.length > 0;
 }
 
+function readNativePayment(value: unknown): NativePaymentQuote | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const native = value as Partial<NativePaymentQuote>;
+  if (native.token !== 'base-eth') return undefined;
+  if (native.network !== 'eip155:8453') return undefined;
+  if (typeof native.tokenAmount !== 'string' || !/^[0-9]+$/.test(native.tokenAmount)) return undefined;
+  if (typeof native.tokenDisplay !== 'string') return undefined;
+  if (typeof native.depositAddress !== 'string' || !/^0x[a-fA-F0-9]{40}$/.test(native.depositAddress)) return undefined;
+  if (typeof native.creditDestination !== 'string' || !native.creditDestination) return undefined;
+  return native as NativePaymentQuote;
+}
+
 function readQuote(value: unknown): UploadQuote | null {
   if (!value || typeof value !== 'object') return null;
   const quote = value as Partial<UploadQuote>;
@@ -71,7 +90,15 @@ function readQuote(value: unknown): UploadQuote | null {
   if (typeof quote.usdcAmount !== 'string' || !/^[0-9]+$/.test(quote.usdcAmount)) return null;
   if (typeof quote.payTo !== 'string' || typeof quote.network !== 'string' || typeof quote.asset !== 'string') return null;
   if (typeof quote.expiresAt !== 'string') return null;
-  return quote as UploadQuote;
+  const nativePayment = readNativePayment(quote.nativePayment);
+  const paymentModes = Array.isArray(quote.paymentModes)
+    ? quote.paymentModes.filter((mode): mode is UploadPaymentMode => mode === 'usdc' || mode === 'base-eth')
+    : nativePayment ? (['base-eth', 'usdc'] as UploadPaymentMode[]) : (['usdc'] as UploadPaymentMode[]);
+  return {
+    ...(quote as UploadQuote),
+    paymentModes,
+    ...(nativePayment ? { nativePayment } : {}),
+  };
 }
 
 export function createMediaRouter(options: {
@@ -85,19 +112,23 @@ export function createMediaRouter(options: {
   costSource?: UploadCostSource;
   usdcName?: string;
   usdcVersion?: string;
+  /** Platform Turbo wallet that receives artist-funded Base ETH credits. */
+  creditDestination?: string | null;
+  ethPriceClient?: TurboEthPriceClient;
 }) {
   const store = options.store ?? createMemoryMediaStore();
   const facilitator = options.facilitator ?? createMockFacilitator();
   const arweave = options.arweave ?? createSimulatedArweave();
   const allowMock = options.allowMockPayment === true;
   const price = options.costSource ?? quoteTurboUploadCost;
+  const creditDestination = options.creditDestination?.trim() || null;
   const quotes = new Map<string, UploadQuote>();
   const domainFor = (asset: string) => usdcEip712Domain(asset, { name: options.usdcName, version: options.usdcVersion });
 
   async function buildQuote(files: FileQuoteInput[], idempotencyKey?: string) {
     const fileBytes = files.reduce((sum, file) => sum + file.size, 0);
     const cost = await quoteTurboBundle(fileBytes, price);
-    return quoteUpload({
+    const draft = quoteUpload({
       files,
       payTo: options.payTo,
       cost,
@@ -106,6 +137,31 @@ export function createMediaRouter(options: {
       idempotencyKey,
       metadataAllowanceBytes: METADATA_ALLOWANCE_BYTES,
     });
+    if (!creditDestination) return draft;
+    try {
+      const nativePayment = await quoteTurboEthBundle(
+        fileBytes,
+        METADATA_ALLOWANCE_BYTES,
+        draft.safetyMarginBps,
+        creditDestination,
+        options.ethPriceClient,
+      );
+      return quoteUpload({
+        files,
+        payTo: options.payTo,
+        cost,
+        network: options.network,
+        asset: options.asset,
+        idempotencyKey: draft.idempotencyKey,
+        metadataAllowanceBytes: METADATA_ALLOWANCE_BYTES,
+        safetyMarginBps: draft.safetyMarginBps,
+        nativePayment,
+        paymentModes: ['base-eth', 'usdc'],
+      });
+    } catch {
+      // ETH pricing is best-effort; USDC x402 still works when Turbo ETH quotes fail.
+      return draft;
+    }
   }
 
   function clientQuoteCovers(submitted: UploadQuote, fresh: UploadQuote) {
@@ -118,6 +174,18 @@ export function createMediaRouter(options: {
     if (!Number.isFinite(expires) || expires <= Date.now()) return 'Quote expired';
     if (expires > Date.now() + 16 * 60 * 1000) return 'Quote expiry is too far in the future';
     if (BigInt(submitted.usdcAmount) < BigInt(fresh.usdcAmount)) return 'Quote does not cover the current Turbo price';
+    if (fresh.nativePayment) {
+      if (!submitted.nativePayment) return 'Quote is missing Base ETH payment details';
+      if (submitted.nativePayment.creditDestination !== fresh.nativePayment.creditDestination) {
+        return 'Quote credit destination does not match this studio';
+      }
+      if (submitted.nativePayment.depositAddress.toLowerCase() !== fresh.nativePayment.depositAddress.toLowerCase()) {
+        return 'Quote ETH deposit address does not match Turbo';
+      }
+      if (BigInt(submitted.nativePayment.tokenAmount) < BigInt(fresh.nativePayment.tokenAmount)) {
+        return 'Quote does not cover the current Turbo ETH price';
+      }
+    }
     return null;
   }
 
@@ -149,8 +217,10 @@ export function createMediaRouter(options: {
       const payer = req.payer?.toLowerCase();
 
       if (path === '/quote' && method === 'POST') {
-        if (!allowMock && isZeroAddress(options.payTo)) {
-          return json(400, { error: 'CRYPTOART_MEDIA_PAY_TO is required when mock payment is disabled' });
+        if (!allowMock && isZeroAddress(options.payTo) && !creditDestination) {
+          return json(400, {
+            error: 'CRYPTOART_MEDIA_PAY_TO or a Turbo credit destination is required when mock payment is disabled',
+          });
         }
         const body = record(req.body);
         const files = (body.files as FileQuoteInput[] | undefined) ?? [];
@@ -180,6 +250,90 @@ export function createMediaRouter(options: {
           return json(resolved.status ?? 400, { error: resolved.error });
         }
         const quote = resolved.quote;
+        const paymentMode = body.paymentMode === 'base-eth' ? 'base-eth' as const : 'usdc' as const;
+
+        if (paymentMode === 'base-eth') {
+          if (!quote.nativePayment || !quote.paymentModes.includes('base-eth')) {
+            return json(400, { error: 'Base ETH payment is not available for this quote' });
+          }
+          const fundTxId = typeof body.fundTxId === 'string' ? body.fundTxId.trim() : '';
+          if (!fundTxId) {
+            return json(402, {
+              error: 'Base ETH fund transaction required',
+              code: 'native_payment_required',
+              quote,
+              nativePayment: quote.nativePayment,
+            });
+          }
+          if (isMockBaseEthPayment(fundTxId)) {
+            if (!allowMock) {
+              return json(403, { error: 'Mock payment is disabled', code: 'mock_payment_disabled' });
+            }
+            const base = existing ?? newJob(quote, payer);
+            const job = markPaid({ ...base, payerAddress: payer, quote }, {
+              network: quote.nativePayment.network,
+              asset: BASE_ETH_TOKEN,
+              amount: quote.nativePayment.tokenAmount,
+              payer,
+              payTo: quote.nativePayment.creditDestination,
+              settlementTx: fundTxId,
+              facilitator: 'mock',
+              status: 'mock',
+              mode: 'base-eth',
+            });
+            await store.save(job);
+            return json(existing ? 200 : 201, { job, pin: pinnedMediaForMint(job) });
+          }
+          let funded: Awaited<ReturnType<typeof submitTurboFundTransaction>>;
+          try {
+            funded = await submitTurboFundTransaction(fundTxId, options.ethPriceClient);
+          } catch (error) {
+            return json(402, {
+              error: error instanceof Error ? error.message : 'Could not verify Base ETH Turbo top-up',
+              code: 'native_payment_invalid',
+            });
+          }
+          if (funded.status === 'failed') {
+            return json(402, { error: 'Turbo rejected the Base ETH top-up', code: 'native_payment_failed' });
+          }
+          if (
+            funded.recipient
+            && funded.recipient !== quote.nativePayment.creditDestination
+          ) {
+            return json(402, {
+              error: 'Top-up credits did not land on this studio Turbo wallet',
+              code: 'native_payment_wrong_destination',
+            });
+          }
+          if (BigInt(funded.quantity || '0') > 0n
+            && BigInt(funded.quantity) < BigInt(quote.nativePayment.tokenAmount)) {
+            return json(402, {
+              error: 'Top-up amount is below the quoted Base ETH price',
+              code: 'native_payment_underpaid',
+            });
+          }
+          if (funded.winc && BigInt(funded.winc) < BigInt(quote.arweaveWinston)) {
+            return json(402, {
+              error: 'Top-up credits are below the quoted Turbo storage cost',
+              code: 'native_payment_underpaid',
+            });
+          }
+          const base = existing ?? newJob(quote, payer);
+          const job = markPaid({ ...base, payerAddress: payer, quote }, {
+            network: quote.nativePayment.network,
+            asset: BASE_ETH_TOKEN,
+            amount: quote.nativePayment.tokenAmount,
+            payer,
+            payTo: quote.nativePayment.creditDestination,
+            settlementTx: funded.id || fundTxId,
+            facilitator: 'turbo',
+            status: 'turbo-fund',
+            mode: 'base-eth',
+          });
+          await store.save(job);
+          return json(existing ? 200 : 201, { job, pin: pinnedMediaForMint(job) });
+        }
+
         if (!allowMock && isZeroAddress(options.payTo)) {
           return json(400, { error: 'CRYPTOART_MEDIA_PAY_TO is required when mock payment is disabled' });
         }
@@ -213,6 +367,7 @@ export function createMediaRouter(options: {
           settlementTx: settled.txHash,
           facilitator: usedMock ? 'mock' : 'http',
           status: usedMock ? 'mock' : 'settled',
+          mode: 'usdc',
         });
         await store.save(job);
         return json(existing ? 200 : 201, { job, pin: pinnedMediaForMint(job) });

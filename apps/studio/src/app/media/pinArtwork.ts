@@ -1,5 +1,5 @@
-import type { X402Accepts } from '@cryptoart/media/client';
-import { chainIdFromNetwork, signExactUsdcPayment } from './payForPin';
+import type { NativePaymentQuote, UploadPaymentMode, X402Accepts } from '@cryptoart/media/client';
+import { chainIdFromNetwork, payTurboWithBaseEth, signExactUsdcPayment } from './payForPin';
 
 export type MediaPinConfig = {
   allowMockPayment: boolean;
@@ -7,6 +7,8 @@ export type MediaPinConfig = {
   hasFacilitator: boolean;
   network: string | null;
   uploadMode: 'turbo' | 'simulated' | 'unconfigured';
+  creditDestination?: string | null;
+  paymentModes?: UploadPaymentMode[];
 };
 
 export type UploadQuote = {
@@ -24,6 +26,8 @@ export type UploadQuote = {
   costSource: string;
   arweaveWinston: string;
   files: Array<{ name: string; mimeType: string; size: number; sha256: string }>;
+  paymentModes?: UploadPaymentMode[];
+  nativePayment?: NativePaymentQuote;
 };
 
 export type PinArtworkResult = {
@@ -44,7 +48,10 @@ export type PinArtworkInput = {
   /** Current wallet chain, or a getter so retries see a just-switched network. */
   chainId: number | undefined | (() => number | undefined);
   config: MediaPinConfig;
+  /** Preferred settlement. Defaults to Base ETH when the quote supports it. */
+  paymentMode?: UploadPaymentMode;
   signTypedData: Parameters<typeof signExactUsdcPayment>[0]['signTypedData'];
+  sendTransaction?: Parameters<typeof payTurboWithBaseEth>[0]['sendTransaction'];
   switchChain: (chainId: number) => Promise<unknown>;
   onNote?: (message: string) => void;
 };
@@ -82,21 +89,40 @@ export function pinBlockedReason(config: MediaPinConfig | null): string | null {
   if (config.uploadMode === 'unconfigured') {
     return 'Permanent storage is not configured yet (missing Arweave Turbo wallet).';
   }
-  if (config.allowMockPayment === false && config.hasFacilitator === false) {
+  const modes = config.paymentModes ?? [];
+  const canPayEth = modes.includes('base-eth') || Boolean(config.creditDestination);
+  const canPayUsdc = modes.includes('usdc') || config.allowMockPayment || config.hasFacilitator;
+  if (!canPayEth && !canPayUsdc) {
+    return 'Payment settlement is not configured yet (missing Base ETH Turbo funding or x402 facilitator).';
+  }
+  if (!canPayEth && config.allowMockPayment === false && config.hasFacilitator === false) {
     return 'Payment settlement is not configured yet (missing x402 facilitator).';
   }
   return null;
 }
 
-/** Quote → pay (x402 or mock) → media → metadata → gateway confirm. */
+function resolvePaymentMode(
+  quote: UploadQuote,
+  preferred: UploadPaymentMode | undefined,
+): UploadPaymentMode {
+  const modes = quote.paymentModes?.length
+    ? quote.paymentModes
+    : quote.nativePayment
+      ? (['base-eth', 'usdc'] as UploadPaymentMode[])
+      : (['usdc'] as UploadPaymentMode[]);
+  if (preferred && modes.includes(preferred)) return preferred;
+  if (modes.includes('base-eth') && quote.nativePayment) return 'base-eth';
+  return 'usdc';
+}
+
+/** Quote → pay (Base ETH, x402 USDC, or mock) → media → metadata → gateway confirm. */
 export async function pinArtwork(input: PinArtworkInput): Promise<PinArtworkResult> {
   const note = input.onNote ?? (() => undefined);
   if (input.config.uploadMode === 'unconfigured') {
     throw new Error('Permanent storage is not configured yet (missing Arweave Turbo wallet).');
   }
-  if (input.config.allowMockPayment === false && input.config.hasFacilitator === false) {
-    throw new Error('Payment settlement is not configured yet (missing x402 facilitator).');
-  }
+  const blocked = pinBlockedReason(input.config);
+  if (blocked) throw new Error(blocked);
 
   const bytes = await input.file.arrayBuffer();
   const sha256 = await sha256Hex(bytes);
@@ -118,49 +144,103 @@ export async function pinArtwork(input: PinArtworkInput): Promise<PinArtworkResu
     accepts?: X402Accepts[];
     error?: string;
   };
-  if ((!quoted.ok && quoted.status !== 402) || !quoteBody.quote || !quoteBody.accepts?.[0]) {
+  if ((!quoted.ok && quoted.status !== 402) || !quoteBody.quote) {
     throw new Error(quoteBody.error || 'Could not get a storage quote');
   }
   const quote = quoteBody.quote;
-  const requirement = quoteBody.accepts[0];
-  note(`Quote ${quote.usdcDisplay} USDC on ${networkLabel(quote.network)}.`);
+  const paymentMode = resolvePaymentMode(quote, input.paymentMode);
+  const readChainId = () =>
+    typeof input.chainId === 'function' ? input.chainId() : input.chainId;
 
-  let paymentHeader: string;
-  if (input.config.allowMockPayment === true) {
-    paymentHeader = 'mock:allow';
-    note('Using test payment for this environment.');
+  let paid: Response;
+  if (paymentMode === 'base-eth') {
+    if (!quote.nativePayment) throw new Error('Base ETH payment is not available for this quote.');
+    note(
+      `Quote ${quote.nativePayment.tokenDisplay} ETH on Base (~$${quote.usd.toFixed(2)}).`,
+    );
+    let fundTxId: string;
+    if (input.config.allowMockPayment === true) {
+      fundTxId = 'mock:base-eth';
+      note('Using test Base ETH payment for this environment.');
+    } else {
+      if (!input.sendTransaction) {
+        throw new Error('Wallet transaction support is required to pay with Base ETH.');
+      }
+      const paymentChainId = chainIdFromNetwork(quote.nativePayment.network);
+      if (paymentChainId == null) {
+        throw new Error(`Unsupported payment network ${quote.nativePayment.network}`);
+      }
+      if (readChainId() !== paymentChainId) {
+        note('Switching wallet to Base for ETH permanence payment.');
+        await input.switchChain(paymentChainId);
+      }
+      if (readChainId() !== paymentChainId) {
+        throw new Error('Wallet is still on the wrong network. Switch to Base in the header, then try again.');
+      }
+      note(`Send ${quote.nativePayment.tokenDisplay} ETH to fund permanent storage.`);
+      fundTxId = await payTurboWithBaseEth({
+        nativePayment: quote.nativePayment,
+        sendTransaction: input.sendTransaction,
+      });
+      note('ETH sent. Confirming Turbo credits…');
+    }
+    paid = await fetch('/api/media/jobs', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: quote.idempotencyKey,
+        quote,
+        paymentMode: 'base-eth',
+        fundTxId,
+      }),
+    });
   } else {
-    const paymentChainId = chainIdFromNetwork(requirement.network);
-    if (paymentChainId == null) throw new Error(`Unsupported payment network ${requirement.network}`);
-    const readChainId = () =>
-      typeof input.chainId === 'function' ? input.chainId() : input.chainId;
-    if (readChainId() !== paymentChainId) {
-      note(`Switching wallet to ${networkLabel(requirement.network)}.`);
-      await input.switchChain(paymentChainId);
+    const requirement = quoteBody.accepts?.[0];
+    if (!requirement) throw new Error('Could not get a USDC payment requirement');
+    note(`Quote ${quote.usdcDisplay} USDC on ${networkLabel(quote.network)}.`);
+
+    let paymentHeader: string;
+    if (input.config.allowMockPayment === true) {
+      paymentHeader = 'mock:allow';
+      note('Using test payment for this environment.');
+    } else {
+      const paymentChainId = chainIdFromNetwork(requirement.network);
+      if (paymentChainId == null) throw new Error(`Unsupported payment network ${requirement.network}`);
+      if (readChainId() !== paymentChainId) {
+        note(`Switching wallet to ${networkLabel(requirement.network)}.`);
+        await input.switchChain(paymentChainId);
+      }
+      if (readChainId() !== paymentChainId) {
+        throw new Error(
+          `Wallet is still on the wrong network. Switch to ${networkLabel(requirement.network)} in the header, then try again.`,
+        );
+      }
+      note(`Sign the USDC authorization for ${quote.usdcDisplay} USDC.`);
+      paymentHeader = await signExactUsdcPayment({
+        requirement,
+        from: input.address,
+        signTypedData: input.signTypedData,
+      });
     }
-    if (readChainId() !== paymentChainId) {
-      throw new Error(
-        `Wallet is still on the wrong network. Switch to ${networkLabel(requirement.network)} in the header, then try again.`,
-      );
-    }
-    note(`Sign the USDC authorization for ${quote.usdcDisplay} USDC.`);
-    paymentHeader = await signExactUsdcPayment({
-      requirement,
-      from: input.address,
-      signTypedData: input.signTypedData,
+
+    paid = await fetch('/api/media/jobs', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'content-type': 'application/json',
+        'X-PAYMENT': paymentHeader,
+        'PAYMENT-SIGNATURE': paymentHeader,
+      },
+      body: JSON.stringify({
+        idempotencyKey: quote.idempotencyKey,
+        quote,
+        paymentMode: 'usdc',
+        paymentHeader,
+      }),
     });
   }
 
-  const paid = await fetch('/api/media/jobs', {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'content-type': 'application/json',
-      'X-PAYMENT': paymentHeader,
-      'PAYMENT-SIGNATURE': paymentHeader,
-    },
-    body: JSON.stringify({ idempotencyKey: quote.idempotencyKey, quote, paymentHeader }),
-  });
   const paidBody = (await paid.json()) as {
     job?: { id: string; status: string };
     error?: string;
@@ -168,7 +248,11 @@ export async function pinArtwork(input: PinArtworkInput): Promise<PinArtworkResu
   };
   if (!paid.ok || !paidBody.job) {
     if (paidBody.code === 'mock_payment_disabled') {
-      throw new Error('Test payment is disabled. Sign the USDC authorization instead.');
+      throw new Error(
+        paymentMode === 'base-eth'
+          ? 'Test payment is disabled. Pay with Base ETH instead.'
+          : 'Test payment is disabled. Sign the USDC authorization instead.',
+      );
     }
     throw new Error(paidBody.error || 'Payment failed');
   }

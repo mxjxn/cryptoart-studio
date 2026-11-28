@@ -20,6 +20,7 @@ import {
   createTurboArweave,
   createUnavailableArweave,
   resolveAllowMockPayment,
+  resolveTurboCreditDestination,
 } from '@cryptoart/media';
 
 const postgresUrl = process.env.STORAGE_POSTGRES_URL || process.env.POSTGRES_URL;
@@ -48,8 +49,9 @@ async function mediaRouter() {
     const turboKey = process.env.TURBO_PRIVATE_KEY;
     const directKey = process.env.ARWEAVE_JWK;
 
-    if (isVercelProduction && !process.env.X402_FACILITATOR_URL) {
-      throw new Error('X402_FACILITATOR_URL is required in production');
+    // Production needs either USDC x402 or artist-funded Base ETH (Turbo credits).
+    if (isVercelProduction && !process.env.X402_FACILITATOR_URL && !turboKey) {
+      throw new Error('X402_FACILITATOR_URL or TURBO_PRIVATE_KEY is required in production');
     }
 
     const treatAsProduction = isVercelProduction || (isProd && !isPreview);
@@ -82,6 +84,18 @@ async function mediaRouter() {
         })
       : createMockFacilitator();
 
+    let creditDestination: string | null = null;
+    if (turboKey) {
+      try {
+        creditDestination = await resolveTurboCreditDestination(turboKey);
+      } catch (error) {
+        console.warn(
+          'Could not resolve Turbo credit destination for Base ETH self-pay',
+          error instanceof Error ? error.message : error,
+        );
+      }
+    }
+
     return createMediaRouter({
       store: postgresUrl ? createPostgresMediaStore(postgresUrl) : createMemoryMediaStore(),
       arweave,
@@ -95,6 +109,7 @@ async function mediaRouter() {
       asset: process.env.CRYPTOART_MEDIA_ASSET || (isProd ? BASE_USDC : undefined),
       usdcName: process.env.CRYPTOART_MEDIA_USDC_NAME,
       usdcVersion: process.env.CRYPTOART_MEDIA_USDC_VERSION,
+      creditDestination,
     });
   })();
   return mediaPromise;

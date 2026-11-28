@@ -34,11 +34,35 @@ export {
   createTurboArweave,
   createUnavailableArweave,
   metadataObject,
+  resolveTurboCreditDestination,
 } from './arweave';
+export {
+  BASE_ETH_NETWORK,
+  BASE_ETH_TOKEN,
+  ethDecimalToWei,
+  formatEth,
+  isMockBaseEthPayment,
+  quoteTurboEthBundle,
+  submitTurboFundTransaction,
+  turboCreditDestinationData,
+} from './turboNative';
 export { createMemoryMediaStore, type MediaStore } from './store';
 export { createPostgresMediaStore } from './postgres';
 export { createMediaRouter } from './router';
 export { UPLOAD_JOB_STATUSES } from './types';
 export { MediaClient, tokenUriFromMetadata, arweaveGatewayUrls, buildTempUploadPathname } from './client';
-export type { ArweaveAdapter, Facilitator, FileQuoteInput, UploadJob, UploadJobStatus, UploadQuote, TempUploadResult, MetadataInput, ConfirmResult, JobStatusResult } from './types';
+export type {
+  ArweaveAdapter,
+  Facilitator,
+  FileQuoteInput,
+  NativePaymentQuote,
+  UploadJob,
+  UploadJobStatus,
+  UploadPaymentMode,
+  UploadQuote,
+  TempUploadResult,
+  MetadataInput,
+  ConfirmResult,
+  JobStatusResult,
+} from './types';
 export type { MediaConfig } from './client';

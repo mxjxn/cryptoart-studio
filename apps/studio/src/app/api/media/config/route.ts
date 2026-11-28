@@ -1,5 +1,10 @@
 import { NextResponse } from 'next/server';
-import { BASE_NETWORK, BASE_SEPOLIA_NETWORK, resolveAllowMockPayment } from '@cryptoart/media';
+import {
+  BASE_NETWORK,
+  BASE_SEPOLIA_NETWORK,
+  resolveAllowMockPayment,
+  resolveTurboCreditDestination,
+} from '@cryptoart/media';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,7 +20,8 @@ export async function GET() {
       });
   // Preview deploys report NODE_ENV=production. Without a Turbo key they still
   // use the simulated uploader in platform.ts — do not call that "unconfigured".
-  const hasTurboKey = Boolean(process.env.TURBO_PRIVATE_KEY || process.env.ARWEAVE_JWK);
+  const turboKey = process.env.TURBO_PRIVATE_KEY || process.env.ARWEAVE_JWK;
+  const hasTurboKey = Boolean(turboKey);
   const uploadMode = hasTurboKey
     ? 'turbo'
     : isVercelProduction
@@ -28,10 +34,25 @@ export async function GET() {
     ? parseInt(process.env.CRYPTOART_MEDIA_TEMP_TTL_SECONDS, 10)
     : 604800;
 
+  let creditDestination: string | null = null;
+  if (turboKey) {
+    try {
+      creditDestination = await resolveTurboCreditDestination(turboKey);
+    } catch {
+      creditDestination = null;
+    }
+  }
+
+  const hasFacilitator = Boolean(process.env.X402_FACILITATOR_URL);
+  const paymentModes: Array<'usdc' | 'base-eth'> = [];
+  if (creditDestination) paymentModes.push('base-eth');
+  if (allowMock || hasFacilitator) paymentModes.push('usdc');
+  if (paymentModes.length === 0) paymentModes.push('usdc');
+
   return NextResponse.json({
     allowMockPayment: allowMock,
     hasTurbo: hasTurboKey,
-    hasFacilitator: Boolean(process.env.X402_FACILITATOR_URL),
+    hasFacilitator,
     network: process.env.CRYPTOART_MEDIA_NETWORK ?? (
       isVercelProduction || (isProd && !isVercelPreview) ? BASE_NETWORK : BASE_SEPOLIA_NETWORK
     ),
@@ -40,5 +61,7 @@ export async function GET() {
     maxFileSize,
     maxFileSizeMB: Math.floor(maxFileSize / 1024 / 1024),
     tempUploadTtlSeconds: tempTtlSeconds,
+    creditDestination,
+    paymentModes,
   });
 }

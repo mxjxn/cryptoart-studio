@@ -22,7 +22,15 @@ export {
   type ExactAuthorization,
 } from './x402';
 export { isMockPaymentHeader } from './paymentPolicy';
-export type { FileQuoteInput, UploadJob, UploadQuote, X402Accepts } from './types';
+export { turboCreditDestinationData } from './turboNative';
+export type {
+  FileQuoteInput,
+  NativePaymentQuote,
+  UploadJob,
+  UploadPaymentMode,
+  UploadQuote,
+  X402Accepts,
+} from './types';
 
 export interface MediaConfig {
   allowMockPayment: boolean;
@@ -34,6 +42,9 @@ export interface MediaConfig {
   maxFileSize: number;
   maxFileSizeMB: number;
   tempUploadTtlSeconds: number;
+  /** Platform Turbo address artists fund with Base ETH. */
+  creditDestination: string | null;
+  paymentModes: Array<'usdc' | 'base-eth'>;
 }
 
 /**

@@ -44,7 +44,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           <span className="text-[13px] text-muted">
             Signing as {chainName}
             {chainId === 8453
-              ? ' — use Base for USDC permanence payments'
+              ? ' — use Base for ETH/USDC permanence payments'
               : chainId === 84532
                 ? ' — use Base Sepolia for test collections'
                 : ''}

@@ -7,7 +7,7 @@ Media backend for lazy minting with Arweave permanence.
 This package provides a complete media upload pipeline for artists to upload artwork before minting NFTs. The flow:
 
 1. **Temporary upload** → Artist uploads media to Vercel Blob storage
-2. **Quote & payment** → System quotes Arweave storage cost in USDC
+2. **Quote & payment** → System quotes Arweave storage cost; artists can pay in **Base ETH** (funds Turbo credits directly onto the studio wallet) or legacy **USDC** via x402
 3. **Permanent storage** → After payment, media is uploaded to Arweave via ArDrive Turbo
 4. **Metadata generation** → ERC-721/1155 compatible JSON metadata is created and uploaded
 5. **Gateway confirmation** → System verifies media is retrievable from multiple Arweave gateways

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { formatUsdc, METADATA_ALLOWANCE_BYTES, usdcAtomicFromUsd, withSafetyMargin, type UploadCost } from './quote';
-import type { FileQuoteInput, UploadJob, UploadQuote } from './types';
+import type { FileQuoteInput, NativePaymentQuote, UploadJob, UploadPaymentMode, UploadQuote } from './types';
 
 export const BASE_SEPOLIA_USDC = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
 export const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
@@ -16,6 +16,8 @@ export function quoteUpload(input: {
   safetyMarginBps?: number;
   idempotencyKey?: string;
   metadataAllowanceBytes?: number;
+  nativePayment?: NativePaymentQuote;
+  paymentModes?: UploadPaymentMode[];
 }): UploadQuote {
   if (!input.files.length) throw new Error('At least one file is required');
   if (input.files.some((file) => !Number.isInteger(file.size) || file.size <= 0)) {
@@ -25,6 +27,8 @@ export function quoteUpload(input: {
   const safetyMarginBps = input.safetyMarginBps ?? 500;
   const usdcAmount = usdcAtomicFromUsd(input.cost.usd, safetyMarginBps);
   const metadataAllowanceBytes = input.metadataAllowanceBytes ?? METADATA_ALLOWANCE_BYTES;
+  const paymentModes = input.paymentModes
+    ?? (input.nativePayment ? (['base-eth', 'usdc'] as UploadPaymentMode[]) : (['usdc'] as UploadPaymentMode[]));
   return {
     idempotencyKey: input.idempotencyKey ?? randomBytes(16).toString('hex'),
     files: input.files,
@@ -41,6 +45,8 @@ export function quoteUpload(input: {
     payTo: input.payTo,
     expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
     safetyMarginBps,
+    paymentModes,
+    ...(input.nativePayment ? { nativePayment: input.nativePayment } : {}),
   };
 }
 

@@ -1,6 +1,8 @@
 import {
   buildExactPaymentHeader,
   exactAuthorization,
+  turboCreditDestinationData,
+  type NativePaymentQuote,
   type X402Accepts,
 } from '@cryptoart/media/client';
 
@@ -75,4 +77,29 @@ export async function signExactUsdcPayment(input: {
 export function chainIdFromNetwork(network: string) {
   const chainId = Number(network.split(':')[1]);
   return Number.isInteger(chainId) ? chainId : null;
+}
+
+type SendTransaction = (args: {
+  to: `0x${string}`;
+  value: bigint;
+  data: `0x${string}`;
+  chainId?: number;
+}) => Promise<`0x${string}`>;
+
+/**
+ * Send Base ETH to Turbo's custody wallet with calldata that credits the
+ * studio Turbo address, then return the fund tx hash for job settlement.
+ */
+export async function payTurboWithBaseEth(input: {
+  nativePayment: NativePaymentQuote;
+  sendTransaction: SendTransaction;
+}): Promise<`0x${string}`> {
+  const chainId = chainIdFromNetwork(input.nativePayment.network);
+  if (chainId == null) throw new Error(`Unsupported payment network ${input.nativePayment.network}`);
+  return input.sendTransaction({
+    to: input.nativePayment.depositAddress as `0x${string}`,
+    value: BigInt(input.nativePayment.tokenAmount),
+    data: turboCreditDestinationData(input.nativePayment.creditDestination),
+    chainId,
+  });
 }

@@ -3,7 +3,7 @@
 import { Suspense, use, useState, useCallback, useEffect } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { getAccount } from '@wagmi/core';
+import { getAccount, getWalletClient } from '@wagmi/core';
 import {
   useSendTransaction,
   useWaitForTransactionReceipt,
@@ -202,6 +202,8 @@ function MintWizard({
     setMediaConfig(config);
     const blocked = pinBlockedReason(config);
     if (blocked) throw new Error(blocked);
+    const prefersEth = (config.paymentModes ?? []).includes('base-eth')
+      || Boolean(config.creditDestination);
     const result = await pinArtwork({
       file,
       title: metadata.name.trim() || file.name,
@@ -211,7 +213,14 @@ function MintWizard({
       address,
       chainId: () => getAccount(wagmiConfig).chainId,
       config,
+      paymentMode: prefersEth ? 'base-eth' : 'usdc',
       signTypedData: (args) => signTypedDataAsync(args),
+      // Use walletClient directly so the ETH top-up does not steal the mint tx hash.
+      sendTransaction: async ({ to, value, data, chainId: payChainId }) => {
+        const wallet = await getWalletClient(wagmiConfig, payChainId ? { chainId: payChainId } : undefined);
+        if (!wallet) throw new Error('Connect a wallet to pay for permanent storage.');
+        return wallet.sendTransaction({ to, value, data });
+      },
       switchChain: (nextChainId) => switchChainAsync({ chainId: nextChainId }),
       onNote: (message) => setPinLog((current) => [...current, message]),
     });
@@ -633,6 +642,9 @@ function StepMint({
   maxSupply: number;
 }) {
   const payNetwork = networkLabel(mediaConfig?.network ?? 'eip155:84532');
+  const prefersEth = (mediaConfig?.paymentModes ?? []).includes('base-eth')
+    || Boolean(mediaConfig?.creditDestination);
+  const storageLabel = prefersEth ? 'Base ETH' : `${payNetwork} USDC`;
   const primaryLabel = (() => {
     if (receipt) return 'Minted';
     if (txHash) return 'Waiting for confirmation…';
@@ -640,7 +652,7 @@ function StepMint({
     if (mintPhase === 'pinning') return 'Storing artwork…';
     if (mintPhase === 'minting' || mintBusy) return 'Confirm mint in wallet…';
     if (mintError) return needsPin ? 'Try again' : 'Mint';
-    if (needsPin) return 'Pay USDC & mint';
+    if (needsPin) return prefersEth ? 'Pay ETH & mint' : 'Pay USDC & mint';
     return 'Mint';
   })();
 
@@ -651,16 +663,18 @@ function StepMint({
           <h2 className="text-3xl font-bold">Mint</h2>
           <p className="mt-3 text-muted">
             {needsPin
-              ? `One action stores the artwork permanently (${payNetwork} USDC) and mints it on-chain.`
+              ? `One action stores the artwork permanently (${storageLabel}) and mints it on-chain.`
               : usingDevFallback
                 ? 'Uses the metadata URI already attached to this page.'
                 : 'Artwork is already permanent. Confirm the mint in your wallet.'}
             {' '}
             {is1155 ? 'Multi-supply mint.' : '1/1 mint.'}
           </p>
-          {needsPin && payNetwork === 'Base' && (
+          {needsPin && (
             <p className="mt-2 text-sm text-muted">
-              Permanence pays in Base mainnet USDC. Use the header network switcher to Base for payment, then Studio switches back to the collection chain for mint.
+              {prefersEth
+                ? 'You pay Turbo storage in Base ETH from your wallet — Studio does not front large-file credits. Switch to Base for payment, then Studio switches back to the collection chain for mint.'
+                : 'Permanence pays in USDC. Use the header network switcher for payment, then Studio switches back to the collection chain for mint.'}
             </p>
           )}
         </div>
@@ -680,7 +694,7 @@ function StepMint({
           {needsPin ? (
             <div className="flex justify-between border-b border-border pb-3">
               <span className="text-muted">Storage payment</span>
-              <span className="font-medium">{payNetwork} USDC</span>
+              <span className="font-medium">{storageLabel}</span>
             </div>
           ) : (
             <div className="flex justify-between border-b border-border pb-3">

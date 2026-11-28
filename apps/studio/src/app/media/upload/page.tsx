@@ -1,8 +1,10 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { getWalletClient } from '@wagmi/core';
 import { useAccount, useSignMessage, useSignTypedData, useSwitchChain } from 'wagmi';
 import { ConnectWalletButton } from '~/components/ConnectWalletButton';
+import { wagmiConfig } from '~/components/providers/WagmiProvider';
 import { useStudioSession } from '~/hooks/useStudioSession';
 import {
   fetchMediaPinConfig,
@@ -54,13 +56,21 @@ export default function MediaUploadPage() {
       setConfig(mediaConfig);
       const blocked = pinBlockedReason(mediaConfig);
       if (blocked) throw new Error(blocked);
+      const prefersEth = (mediaConfig.paymentModes ?? []).includes('base-eth')
+        || Boolean(mediaConfig.creditDestination);
       const result = await pinArtwork({
         file,
         title: name,
         address,
         chainId: chain?.id,
         config: mediaConfig,
+        paymentMode: prefersEth ? 'base-eth' : 'usdc',
         signTypedData: (args) => signTypedDataAsync(args),
+        sendTransaction: async ({ to, value, data, chainId: payChainId }) => {
+          const wallet = await getWalletClient(wagmiConfig, payChainId ? { chainId: payChainId } : undefined);
+          if (!wallet) throw new Error('Connect a wallet to pay for permanent storage.');
+          return wallet.sendTransaction({ to, value, data });
+        },
         switchChain: (chainId) => switchChainAsync({ chainId }),
         onNote: (message) => setLog((current) => [...current, message]),
       });
@@ -74,6 +84,8 @@ export default function MediaUploadPage() {
   }
 
   const blocked = pinBlockedReason(config);
+  const prefersEth = (config?.paymentModes ?? []).includes('base-eth')
+    || Boolean(config?.creditDestination);
 
   return (
     <div className="mx-auto max-w-2xl px-6 py-16">
@@ -82,7 +94,9 @@ export default function MediaUploadPage() {
           <p className="text-xs font-semibold uppercase tracking-wide text-muted">Studio · paid media</p>
           <h1 className="mt-2 text-3xl font-bold">Make artwork permanent</h1>
           <p className="mt-3 text-sm leading-6 text-muted">
-            Pay once in USDC, store the file forever, then mint from the collection page.
+            {prefersEth
+              ? 'Pay once in Base ETH (you fund Turbo credits directly), store the file forever, then mint from the collection page.'
+              : 'Pay once in USDC, store the file forever, then mint from the collection page.'}
           </p>
         </div>
         {config?.uploadMode === 'simulated' && (
@@ -93,7 +107,9 @@ export default function MediaUploadPage() {
         {blocked && <p className="text-sm text-red-600">{blocked}</p>}
         {config && config.allowMockPayment === false && !blocked && (
           <p className="text-sm text-muted">
-            You will sign a USDC authorization on {networkLabel(config.network ?? 'eip155:84532')}.
+            {prefersEth
+              ? 'You will send Base ETH to Turbo so storage credits land on this studio wallet.'
+              : `You will sign a USDC authorization on ${networkLabel(config.network ?? 'eip155:84532')}.`}
           </p>
         )}
         <ConnectWalletButton />
@@ -134,7 +150,7 @@ export default function MediaUploadPage() {
           disabled={!file || !session.data || busy || Boolean(blocked)}
           onClick={() => void payAndPin()}
         >
-          {busy ? 'Working…' : 'Pay and make permanent'}
+          {busy ? 'Working…' : prefersEth ? 'Pay ETH and make permanent' : 'Pay and make permanent'}
         </button>
         {(verify.error || error) && <p className="text-sm text-red-600">{error ?? verify.error?.message}</p>}
         <ol className="space-y-1 text-sm text-muted">

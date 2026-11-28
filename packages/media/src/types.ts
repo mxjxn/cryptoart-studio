@@ -20,6 +20,20 @@ export type FileQuoteInput = {
   sha256: string;
 };
 
+export type NativePaymentQuote = {
+  token: 'base-eth';
+  network: 'eip155:8453';
+  /** Wei the artist must send (after safety margin). */
+  tokenAmount: string;
+  tokenDisplay: string;
+  /** Turbo custody address that receives the ETH. */
+  depositAddress: string;
+  /** Platform Turbo wallet that receives the credits. */
+  creditDestination: string;
+};
+
+export type UploadPaymentMode = 'usdc' | 'base-eth';
+
 export type UploadQuote = {
   idempotencyKey: string;
   files: FileQuoteInput[];
@@ -38,6 +52,10 @@ export type UploadQuote = {
   costSource: 'turbo';
   fileBytes: number;
   metadataAllowanceBytes: number;
+  /** How the artist can settle this quote. `base-eth` funds Turbo credits directly. */
+  paymentModes: UploadPaymentMode[];
+  /** Present when Base ETH self-pay is available for this studio. */
+  nativePayment?: NativePaymentQuote;
 };
 
 export type PaymentReceipt = {
@@ -48,7 +66,9 @@ export type PaymentReceipt = {
   payTo: string;
   settlementTx?: string;
   facilitator: string;
-  status: 'verified' | 'settled' | 'mock';
+  status: 'verified' | 'settled' | 'mock' | 'turbo-fund';
+  /** How the job was paid: Studio USDC x402, or Turbo Base ETH top-up. */
+  mode?: UploadPaymentMode;
 };
 
 export type ArweaveRecord = {

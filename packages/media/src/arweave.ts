@@ -76,6 +76,27 @@ function turboPrivateKey(privateKey: string): unknown {
 }
 
 /**
+ * Native Turbo address for `TURBO_PRIVATE_KEY` — used as
+ * `turboCreditDestinationAddress` when artists top up with Base ETH.
+ */
+export async function resolveTurboCreditDestination(privateKey: string): Promise<string> {
+  const loaded = await import('@ardrive/turbo-sdk').catch(() => null) as {
+    TurboFactory?: {
+      authenticated: (input: { privateKey: unknown }) => {
+        signer: { getNativeAddress: () => Promise<string> };
+      };
+    };
+  } | null;
+  if (!loaded?.TurboFactory) throw new Error('Install @ardrive/turbo-sdk to resolve Turbo credit destination');
+  const turbo = loaded.TurboFactory.authenticated({ privateKey: turboPrivateKey(privateKey) });
+  const address = await turbo.signer.getNativeAddress();
+  if (!address || typeof address !== 'string') {
+    throw new Error('Turbo did not return a credit destination address');
+  }
+  return address;
+}
+
+/**
  * ArDrive Turbo uploader (paid service, credit-based).
  * Uses the same JWK format as arweave-js for wallet compatibility.
  */
