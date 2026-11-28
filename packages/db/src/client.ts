@@ -208,6 +208,7 @@ export {
   listingThemeOverride,
   marketLayoutSnapshots,
   // Collection tables
+  collectionDrafts,
   collections,
   collectionTokens,
   collectionDeployments,
@@ -215,6 +216,15 @@ export {
   collectionRoyalties,
   transferEvents,
   indexedContracts,
+  siweNonces,
+  walletSessions,
+  roleGrants,
+  auditEvents,
+  exhibitions,
+  exhibitionItems,
+  exhibitionSlots,
+  uploadJobs,
+  paymentReceipts,
 } from './schema';
 export type { 
   UserCacheData, 
