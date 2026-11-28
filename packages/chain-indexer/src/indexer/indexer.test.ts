@@ -1,30 +1,35 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import type { Address } from 'viem';
 import type { ContractConfig } from '../types/events';
-import { processCreateListing } from './processors';
+import {
+  computeBidTimingUpdate,
+  processCreateListing,
+  processCreateListingTokenDetails,
+  processCreateListingFees,
+} from './processors';
+import { resolveMaxBlockRange } from './indexer';
+
+function makeInsertMockTx() {
+  const onConflictDoUpdate = vi.fn().mockResolvedValue(undefined);
+  const values = vi.fn().mockReturnValue({ onConflictDoUpdate });
+  const insert = vi.fn().mockReturnValue({ values });
+  return { tx: { insert }, insert, values, onConflictDoUpdate };
+}
 
 describe('Indexer', () => {
-  describe('Processor with BigInt Args', () => {
-    it('should process CreateListing event with BigInt amounts correctly', async () => {
-      // Mock transaction object
-      const mockTx = {
-        insert: vi.fn().mockReturnValue({
-          values: vi.fn().mockReturnValue({
-            onConflictDoUpdate: vi.fn().mockResolvedValue(undefined),
-          }),
-        }),
-      };
+  describe('CreateListing processor (real ABI shape without seller)', () => {
+    it('resolves seller from sellerOverride when CreateListing args omit seller', async () => {
+      const { tx, insert, values, onConflictDoUpdate } = makeInsertMockTx();
 
-      // Create listing args with BigInt values (simulating viem decoded event)
+      // Exact viem decoded shape for MarketplaceLib.CreateListing (uint40/uint48 -> number, no seller field)
       const args = {
-        listingId: 1n,
-        seller: '0x1234567890123456789012345678901234567890' as Address,
-        listingType: 2,
-        initialAmount: 10000000000000000000n, // 10 ETH in wei
-        totalAvailable: 100,
+        listingId: 134,
+        listingType: 1,
+        initialAmount: 30000000000000000n,
+        totalAvailable: 1,
         totalPerSale: 1,
-        startTime: 1700000000n,
-        endTime: 1700086400n,
+        startTime: 1777896300,
+        endTime: 1777982700,
         extensionInterval: 900,
         minIncrementBPS: 500,
         erc20: '0x0000000000000000000000000000000000000000' as Address,
@@ -34,214 +39,189 @@ describe('Indexer', () => {
       };
 
       await processCreateListing(
-        mockTx as any,
+        tx as any,
         8453,
         args,
-        100000n,
-        1700000000n,
-        '0x1Cb0c1F72Ba7547fC99c4b5333d8aBA1eD6b31A9'
+        45000000n,
+        1777896300n,
+        '0x1Cb0c1F72Ba7547fC99c4b5333d8aBA1eD6b31A9',
+        '0xAbCdEf0123456789012345678901234567890aBc'
       );
 
-      // Verify insert was called
-      expect(mockTx.insert).toHaveBeenCalled();
-      
-      // Verify values method was called with serialized BigInts
-      const valuesCall = mockTx.insert().values;
-      expect(valuesCall).toHaveBeenCalled();
-      
-      // Get the values that were passed
-      const insertedValues = valuesCall.mock.calls[0][0];
-      
-      // Verify BigInt values were converted to strings
-      expect(typeof insertedValues.listingId).toBe('string');
-      expect(insertedValues.listingId).toBe('1');
-      expect(typeof insertedValues.initialAmount).toBe('string');
-      expect(insertedValues.initialAmount).toBe('10000000000000000000');
-      expect(insertedValues.marketplace).toBe('0x1cb0c1f72ba7547fc99c4b5333d8aba1ed6b31a9'); // lowercase
+      expect(insert).toHaveBeenCalledOnce();
+      expect(onConflictDoUpdate).toHaveBeenCalledOnce();
+
+      const inserted = values.mock.calls[0]![0];
+      expect(inserted.listingId).toBe('134');
+      expect(inserted.seller).toBe('0xabcdef0123456789012345678901234567890abc');
+      expect(inserted.marketplace).toBe('0x1cb0c1f72ba7547fc99c4b5333d8aba1ed6b31a9');
+      expect(inserted.initialAmount).toBe('30000000000000000');
+      expect(inserted.startTime).toBe(1777896300n);
+      expect(inserted.endTime).toBe(1777982700n);
+    });
+
+    it('throws a descriptive error when both sellerOverride and args.seller are absent', async () => {
+      const { tx } = makeInsertMockTx();
+      const args = {
+        listingId: 1,
+        listingType: 2,
+        initialAmount: 1000n,
+        totalAvailable: 1,
+        totalPerSale: 1,
+        startTime: 0,
+        endTime: 86400,
+        extensionInterval: 0,
+        minIncrementBPS: 500,
+        erc20: '0x0000000000000000000000000000000000000000' as Address,
+        identityVerifier: '0x0000000000000000000000000000000000000000' as Address,
+        marketplaceBPS: 250,
+        referrerBPS: 0,
+      };
+
+      await expect(
+        processCreateListing(
+          tx as any,
+          8453,
+          args,
+          100000n,
+          1700000000n,
+          '0x1Cb0c1F72Ba7547fC99c4b5333d8aBA1eD6b31A9'
+        )
+      ).rejects.toThrow(/missing seller/i);
+    });
+
+    it('upserts CreateListingTokenDetails and CreateListingFees regardless of event order', async () => {
+      const tokenMock = makeInsertMockTx();
+      await processCreateListingTokenDetails(
+        tokenMock.tx as any,
+        8453,
+        {
+          listingId: 42,
+          id: 7n,
+          address_: '0x1ef12a6Fd7b50fDd0C7dd3D0E144d58e743f9AB4' as Address,
+          spec: 2,
+          lazy: true,
+        },
+        50000000n,
+        1780000000n,
+        '0x1Cb0c1F72Ba7547fC99c4b5333d8aBA1eD6b31A9'
+      );
+      expect(tokenMock.onConflictDoUpdate).toHaveBeenCalledOnce();
+      const tokenVals = tokenMock.values.mock.calls[0]![0];
+      expect(tokenVals.tokenAddress).toBe('0x1ef12a6fd7b50fdd0c7dd3d0e144d58e743f9ab4');
+      expect(tokenVals.tokenId).toBe('7');
+      expect(tokenVals.tokenSpec).toBe(2);
+      expect(tokenVals.lazy).toBe(1);
+
+      const feeMock = makeInsertMockTx();
+      await processCreateListingFees(
+        feeMock.tx as any,
+        8453,
+        {
+          listingId: 42,
+          deliverBPS: 150,
+          deliverFixed: 1000000n,
+        },
+        50000000n,
+        1780000000n,
+        '0x1Cb0c1F72Ba7547fC99c4b5333d8aBA1eD6b31A9'
+      );
+      expect(feeMock.onConflictDoUpdate).toHaveBeenCalledOnce();
+      const feeVals = feeMock.values.mock.calls[0]![0];
+      expect(feeVals.deliverBPS).toBe(150);
+      expect(feeVals.deliverFixed).toBe('1000000');
+    });
+  });
+
+  describe('computeBidTimingUpdate', () => {
+    it('starts clock on first bid when startTime is 0', () => {
+      const result = computeBidTimingUpdate({
+        hasBid: 0,
+        startTime: 0n,
+        endTime: 86400n,
+        extensionInterval: 900,
+        bidTimestamp: 1700000000n,
+      });
+      expect(result).toEqual({
+        startTime: 1700000000n,
+        endTime: 1700086400n,
+      });
+    });
+
+    it('extends endTime on anti-sniping bid within extensionInterval', () => {
+      const result = computeBidTimingUpdate({
+        hasBid: 1,
+        startTime: 1700000000n,
+        endTime: 1700086400n,
+        extensionInterval: 900,
+        bidTimestamp: 1700086331n, // 69s left (< 900s)
+      });
+      expect(result).toEqual({
+        startTime: 1700000000n,
+        endTime: 1700087231n, // bidTimestamp + 900
+      });
+    });
+
+    it('leaves endTime unchanged when outside extensionInterval', () => {
+      const result = computeBidTimingUpdate({
+        hasBid: 1,
+        startTime: 1700000000n,
+        endTime: 1700086400n,
+        extensionInterval: 900,
+        bidTimestamp: 1700050000n,
+      });
+      expect(result).toEqual({
+        startTime: 1700000000n,
+        endTime: 1700086400n,
+      });
+    });
+
+    it('does not revive an already-ended auction', () => {
+      const result = computeBidTimingUpdate({
+        hasBid: 1,
+        startTime: 1700000000n,
+        endTime: 1700086400n,
+        extensionInterval: 900,
+        bidTimestamp: 1700090000n,
+      });
+      expect(result).toEqual({
+        startTime: 1700000000n,
+        endTime: 1700086400n,
+      });
+    });
+  });
+
+  describe('resolveMaxBlockRange', () => {
+    it('defaults to 2000 and respects override or env', () => {
+      delete process.env.CHAIN_INDEXER_MAX_BLOCK_RANGE;
+      expect(resolveMaxBlockRange()).toBe(2000);
+      expect(resolveMaxBlockRange(10000)).toBe(10000);
+      process.env.CHAIN_INDEXER_MAX_BLOCK_RANGE = '5000';
+      expect(resolveMaxBlockRange()).toBe(5000);
+      delete process.env.CHAIN_INDEXER_MAX_BLOCK_RANGE;
     });
   });
 
   describe('Block Range Chunking', () => {
-    it('should calculate correct chunk ranges for small ranges', () => {
-      const MAX_BLOCK_RANGE = 2000;
-      const fromBlock = 1000n;
-      const toBlock = 1500n;
-      
-      const chunks: Array<{ start: bigint; end: bigint }> = [];
-      let currentBlock = fromBlock;
-      
-      while (currentBlock <= toBlock) {
-        const chunkEnd = currentBlock + BigInt(MAX_BLOCK_RANGE) - 1n;
-        const endBlock = chunkEnd < toBlock ? chunkEnd : toBlock;
-        chunks.push({ start: currentBlock, end: endBlock });
-        currentBlock = endBlock + 1n;
-      }
-      
-      expect(chunks).toHaveLength(1);
-      expect(chunks[0]).toEqual({ start: 1000n, end: 1500n });
-    });
-
     it('should calculate correct chunk ranges for large ranges', () => {
       const MAX_BLOCK_RANGE = 2000;
       const fromBlock = 1000n;
       const toBlock = 6000n;
-      
+
       const chunks: Array<{ start: bigint; end: bigint }> = [];
       let currentBlock = fromBlock;
-      
+
       while (currentBlock <= toBlock) {
         const chunkEnd = currentBlock + BigInt(MAX_BLOCK_RANGE) - 1n;
         const endBlock = chunkEnd < toBlock ? chunkEnd : toBlock;
         chunks.push({ start: currentBlock, end: endBlock });
         currentBlock = endBlock + 1n;
       }
-      
+
       expect(chunks).toHaveLength(3);
-      expect(chunks[0]).toEqual({ start: 1000n, end: 2999n }); // 2000 blocks
-      expect(chunks[1]).toEqual({ start: 3000n, end: 4999n }); // 2000 blocks
-      expect(chunks[2]).toEqual({ start: 5000n, end: 6000n }); // 1001 blocks
-    });
-
-    it('should handle exact multiples of MAX_BLOCK_RANGE', () => {
-      const MAX_BLOCK_RANGE = 2000;
-      const fromBlock = 0n;
-      const toBlock = 3999n;
-      
-      const chunks: Array<{ start: bigint; end: bigint }> = [];
-      let currentBlock = fromBlock;
-      
-      while (currentBlock <= toBlock) {
-        const chunkEnd = currentBlock + BigInt(MAX_BLOCK_RANGE) - 1n;
-        const endBlock = chunkEnd < toBlock ? chunkEnd : toBlock;
-        chunks.push({ start: currentBlock, end: endBlock });
-        currentBlock = endBlock + 1n;
-      }
-      
-      expect(chunks).toHaveLength(2);
-      expect(chunks[0]).toEqual({ start: 0n, end: 1999n });
-      expect(chunks[1]).toEqual({ start: 2000n, end: 3999n });
-    });
-
-    it('should handle single block ranges', () => {
-      const MAX_BLOCK_RANGE = 2000;
-      const fromBlock = 1000n;
-      const toBlock = 1000n;
-      
-      const chunks: Array<{ start: bigint; end: bigint }> = [];
-      let currentBlock = fromBlock;
-      
-      while (currentBlock <= toBlock) {
-        const chunkEnd = currentBlock + BigInt(MAX_BLOCK_RANGE) - 1n;
-        const endBlock = chunkEnd < toBlock ? chunkEnd : toBlock;
-        chunks.push({ start: currentBlock, end: endBlock });
-        currentBlock = endBlock + 1n;
-      }
-      
-      expect(chunks).toHaveLength(1);
-      expect(chunks[0]).toEqual({ start: 1000n, end: 1000n });
-    });
-  });
-
-  describe('Checkpoint Logic', () => {
-    it('should start from contract startBlock when no checkpoint exists', () => {
-      const checkpoint = 0n;
-      const startBlock = 1000n;
-      const fromBlock = checkpoint > 0n ? checkpoint + 1n : startBlock;
-      
-      expect(fromBlock).toBe(1000n);
-    });
-
-    it('should start from checkpoint + 1 when checkpoint exists', () => {
-      const checkpoint = 5000n;
-      const startBlock = 1000n;
-      const fromBlock = checkpoint > 0n ? checkpoint + 1n : startBlock;
-      
-      expect(fromBlock).toBe(5001n);
-    });
-
-    it('should not index if fromBlock > toBlock', () => {
-      const fromBlock = 6000n;
-      const toBlock = 5999n;
-      
-      const shouldIndex = fromBlock <= toBlock;
-      
-      expect(shouldIndex).toBe(false);
-    });
-  });
-
-  describe('Reorg Safety', () => {
-    it('should apply safety margin to chain head', () => {
-      const latestBlock = 10000n;
-      const safetyMargin = 3;
-      const safeBlock = latestBlock - BigInt(safetyMargin);
-      
-      expect(safeBlock).toBe(9997n);
-    });
-
-    it('should handle configurable safety margins', () => {
-      const latestBlock = 10000n;
-      
-      expect(latestBlock - 3n).toBe(9997n);
-      expect(latestBlock - 5n).toBe(9995n);
-      expect(latestBlock - 10n).toBe(9990n);
-    });
-  });
-
-  describe('Event Idempotency', () => {
-    it('should create unique event ID from chain, tx hash, and log index', () => {
-      const chainId = 8453;
-      const txHash = '0xabc123';
-      const logIndex = 5;
-      
-      const eventId = `${chainId}-${txHash}-${logIndex}`;
-      
-      expect(eventId).toBe('8453-0xabc123-5');
-    });
-
-    it('should generate different IDs for events in same tx', () => {
-      const chainId = 8453;
-      const txHash = '0xabc123';
-      
-      const event1Id = `${chainId}-${txHash}-0`;
-      const event2Id = `${chainId}-${txHash}-1`;
-      
-      expect(event1Id).not.toBe(event2Id);
-    });
-
-    it('should generate different IDs for same log index on different chains', () => {
-      const txHash = '0xabc123';
-      const logIndex = 0;
-      
-      const baseEventId = `8453-${txHash}-${logIndex}`;
-      const ethEventId = `1-${txHash}-${logIndex}`;
-      
-      expect(baseEventId).not.toBe(ethEventId);
-    });
-  });
-
-  describe('Error Handling', () => {
-    it('should implement exponential backoff for retries', () => {
-      const getDelay = (attempt: number) => Math.pow(2, attempt) * 1000;
-      
-      expect(getDelay(1)).toBe(2000);
-      expect(getDelay(2)).toBe(4000);
-      expect(getDelay(3)).toBe(8000);
-    });
-
-    it('should stop after max retries', () => {
-      const MAX_RETRIES = 3;
-      let attempts = 0;
-      
-      const shouldRetry = (attempt: number) => {
-        attempts++;
-        return attempt < MAX_RETRIES;
-      };
-      
-      shouldRetry(1); // true
-      shouldRetry(2); // true
-      shouldRetry(3); // false
-      
-      expect(attempts).toBe(3);
+      expect(chunks[0]).toEqual({ start: 1000n, end: 2999n });
+      expect(chunks[1]).toEqual({ start: 3000n, end: 4999n });
+      expect(chunks[2]).toEqual({ start: 5000n, end: 6000n });
     });
   });
 
@@ -255,19 +235,12 @@ describe('Indexer', () => {
         events: ['CreateListing'],
         label: 'Test Contract',
       };
-      
+
       expect(config.chainId).toBeTypeOf('number');
       expect(config.address).toBeTypeOf('string');
       expect(config.startBlock).toBeTypeOf('bigint');
       expect(Array.isArray(config.abi)).toBe(true);
       expect(Array.isArray(config.events)).toBe(true);
-    });
-
-    it('should normalize contract addresses to lowercase', () => {
-      const address = '0x1Cb0c1F72Ba7547fC99c4b5333d8aBA1eD6b31A9';
-      const normalized = address.toLowerCase();
-      
-      expect(normalized).toBe('0x1cb0c1f72ba7547fc99c4b5333d8aba1ed6b31a9');
     });
   });
 });

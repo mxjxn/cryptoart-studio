@@ -1,13 +1,15 @@
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import { db } from '@cryptoart/db/client';
-import { bids, listings, type Bid } from '../schema';
-import { MARKETPLACE_CONTRACTS } from '../config/contracts';
+import { bids, listings, purchases, type Bid } from '../schema';
+import { SNAPSHOT_BID_TX_PREFIX } from '../indexer/processors';
 import { mapListingRow, type SubgraphLikeListing } from './listing-map';
+
+/** Production mainnets queried on unscoped reads (excludes Base Sepolia 84532 by default). */
+export const DEFAULT_READ_CHAIN_IDS = [8453, 1] as const;
 
 function chainIdsToQuery(chainIdFilter?: number): number[] {
   if (chainIdFilter != null) return [chainIdFilter];
-  const ids = new Set(MARKETPLACE_CONTRACTS.map((c) => c.chainId));
-  return [...ids];
+  return [...DEFAULT_READ_CHAIN_IDS];
 }
 
 async function loadBidsForListings(
@@ -32,6 +34,18 @@ async function loadBidsForListings(
     list.push(row);
     byKey.set(key, list);
   }
+
+  // If real on-chain bids exist for a listing, suppress any synthetic snapshot bid row
+  for (const [key, list] of byKey.entries()) {
+    const hasRealBid = list.some((b) => !b.transactionHash.startsWith(SNAPSHOT_BID_TX_PREFIX));
+    if (hasRealBid) {
+      byKey.set(
+        key,
+        list.filter((b) => !b.transactionHash.startsWith(SNAPSHOT_BID_TX_PREFIX))
+      );
+    }
+  }
+
   return byKey;
 }
 
@@ -94,4 +108,60 @@ export async function fetchActiveListingsFromIndexer(
     const key = `${row.chainId}:${String(row.listingId)}`;
     return mapListingRow(row, bidMap.get(key) ?? [], row.chainId);
   });
+}
+
+export type SubgraphLikePurchase = {
+  id: string;
+  buyer: string;
+  count: number;
+  amount: string;
+  timestamp: string;
+  transactionHash: string;
+};
+
+/**
+ * Fetch purchases for a listing grouped by chain (mirrors `/api/listings/[listingId]/purchases`).
+ */
+export async function fetchIndexerPurchasesByListingId(
+  listingId: string,
+  chainIdFilter?: number
+): Promise<Array<{ chainId: number; purchases: SubgraphLikePurchase[] }>> {
+  const chains = chainIdsToQuery(chainIdFilter);
+  const listingIdNum = parseInt(listingId, 10);
+  const normalizedId = !Number.isNaN(listingIdNum) ? String(listingIdNum) : listingId;
+
+  const rows = await db
+    .select()
+    .from(purchases)
+    .where(
+      and(
+        inArray(purchases.chainId, chains),
+        eq(purchases.listingId, normalizedId)
+      )
+    )
+    .orderBy(desc(purchases.timestamp))
+    .limit(1000);
+
+  const byChain = new Map<number, SubgraphLikePurchase[]>();
+  for (const cid of chains) {
+    byChain.set(cid, []);
+  }
+
+  for (const row of rows) {
+    const list = byChain.get(row.chainId) ?? [];
+    list.push({
+      id: `${row.transactionHash}-${row.logIndex}`,
+      buyer: row.buyer,
+      count: row.count,
+      amount: String(row.amount),
+      timestamp: typeof row.timestamp === 'bigint' ? row.timestamp.toString() : String(row.timestamp),
+      transactionHash: row.transactionHash,
+    });
+    byChain.set(row.chainId, list);
+  }
+
+  return chains.map((chainId) => ({
+    chainId,
+    purchases: byChain.get(chainId) ?? [],
+  }));
 }

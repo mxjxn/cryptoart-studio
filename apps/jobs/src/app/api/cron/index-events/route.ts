@@ -3,6 +3,7 @@ import {
   indexAllContracts,
   getConfiguredContracts,
   resolveFactoryStartBlock,
+  resolveMaxBlockRange,
   watchFactory,
   getDiscoveredCollections,
 } from '@cryptoart/chain-indexer';
@@ -51,8 +52,8 @@ export async function GET(request: Request) {
     const contracts = getConfiguredContracts();
     console.log(`[Cron] Indexing ${contracts.length} marketplace contract(s)...`);
     const marketplaceResults = await indexAllContracts(contracts, {
-      maxBlockRange: 2000,
-      parallel: false,
+      maxBlockRange: resolveMaxBlockRange(),
+      parallel: true,
       deadlineMs: marketplaceDeadline,
     });
     results.push(...marketplaceResults);

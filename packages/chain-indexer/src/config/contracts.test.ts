@@ -5,11 +5,20 @@ import {
   resolveFactoryStartBlock,
   resolveStartBlock,
 } from './contracts';
+import { getChainRpcUrl } from '../indexer/client';
 
 const touched = [
   'CHAIN_8453_RPC_URL',
   'CHAIN_84532_RPC_URL',
   'CHAIN_1_RPC_URL',
+  'BASE_RPC_URL',
+  'NEXT_PUBLIC_BASE_RPC_URL',
+  'NEXT_PUBLIC_RPC_URL',
+  'RPC_URL',
+  'MAINNET_RPC_URL',
+  'NEXT_PUBLIC_MAINNET_RPC_URL',
+  'BASE_SEPOLIA_RPC_URL',
+  'NEXT_PUBLIC_BASE_SEPOLIA_RPC_URL',
   'CHAIN_8453_START_BLOCK',
   'CHAIN_84532_START_BLOCK',
   'CHAIN_1_START_BLOCK',
@@ -102,5 +111,20 @@ describe('getConfiguredContracts', () => {
     const chains = getConfiguredContracts().map((c) => c.chainId);
     expect(chains).toContain(8453);
     expect(chains).not.toContain(84532);
+  });
+});
+
+describe('getChainRpcUrl', () => {
+  it('prefers CHAIN_<id>_RPC_URL over app fallbacks and defaults', () => {
+    process.env.NEXT_PUBLIC_RPC_URL = 'https://app-base-rpc';
+    expect(getChainRpcUrl(8453)).toBe('https://app-base-rpc');
+    process.env.CHAIN_8453_RPC_URL = 'https://dedicated-base-rpc';
+    expect(getChainRpcUrl(8453)).toBe('https://dedicated-base-rpc');
+  });
+
+  it('falls back to NEXT_PUBLIC_MAINNET_RPC_URL for Ethereum before PublicNode default', () => {
+    expect(getChainRpcUrl(1)).toBe('https://ethereum-rpc.publicnode.com');
+    process.env.NEXT_PUBLIC_MAINNET_RPC_URL = 'https://app-eth-rpc';
+    expect(getChainRpcUrl(1)).toBe('https://app-eth-rpc');
   });
 });

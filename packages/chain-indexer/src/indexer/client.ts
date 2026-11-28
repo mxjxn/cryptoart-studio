@@ -1,20 +1,22 @@
-import { createPublicClient, http, type PublicClient, type Address } from 'viem';
+import { createPublicClient, http, type PublicClient } from 'viem';
 import { base, baseSepolia, mainnet } from 'viem/chains';
 
 /**
- * RPC client cache to avoid recreating clients
+ * RPC client cache keyed by `${chainId}:${rpcUrl}` so env overrides take effect cleanly.
  */
-const clients = new Map<number, PublicClient>();
+const clients = new Map<string, PublicClient>();
 
 /**
  * Get or create a viem public client for a chain
  */
 export function getPublicClient(chainId: number): PublicClient {
-  if (clients.has(chainId)) {
-    return clients.get(chainId)!;
+  const rpcUrl = getRpcUrl(chainId);
+  const cacheKey = `${chainId}:${rpcUrl}`;
+  const cached = clients.get(cacheKey);
+  if (cached) {
+    return cached;
   }
 
-  const rpcUrl = getRpcUrl(chainId);
   const chain = getChain(chainId);
 
   const client = createPublicClient({
@@ -26,23 +28,45 @@ export function getPublicClient(chainId: number): PublicClient {
     }),
   }) as unknown as PublicClient;
 
-  clients.set(chainId, client);
+  clients.set(cacheKey, client);
   return client;
 }
 
-/** Public-node defaults (archive getLogs; avoid Alchemy free-tier 10-block window). */
+/**
+ * Public-node defaults. Suitable for `eth_call` (snapshot seeding) and recent-block
+ * `eth_getLogs` (live 1-minute cron). Historical archive `eth_getLogs` backfill
+ * requires an archive RPC via `CHAIN_<id>_RPC_URL` (or an Alchemy/QuickNode/paid PublicNode key).
+ */
 export const DEFAULT_CHAIN_RPC_URLS: Partial<Record<number, string>> = {
   8453: 'https://base-rpc.publicnode.com',
   1: 'https://ethereum-rpc.publicnode.com',
 };
 
 /**
- * RPC URL from CHAIN_<id>_RPC_URL, falling back to DEFAULT_CHAIN_RPC_URLS for known chains.
+ * Secondary env var fallbacks already configured in apps/mvp on Vercel,
+ * checked after `CHAIN_<id>_RPC_URL` and before `DEFAULT_CHAIN_RPC_URLS`.
+ */
+const FALLBACK_ENV_KEYS_BY_CHAIN: Partial<Record<number, string[]>> = {
+  8453: ['BASE_RPC_URL', 'NEXT_PUBLIC_BASE_RPC_URL', 'NEXT_PUBLIC_RPC_URL', 'RPC_URL'],
+  1: ['MAINNET_RPC_URL', 'NEXT_PUBLIC_MAINNET_RPC_URL'],
+  84532: ['BASE_SEPOLIA_RPC_URL', 'NEXT_PUBLIC_BASE_SEPOLIA_RPC_URL'],
+};
+
+/**
+ * RPC URL from `CHAIN_<id>_RPC_URL`, then existing app RPC env vars,
+ * falling back to `DEFAULT_CHAIN_RPC_URLS` for mainnets.
  */
 export function getChainRpcUrl(chainId: number): string | undefined {
   const envKey = `CHAIN_${chainId}_RPC_URL`;
-  const fromEnv = process.env[envKey]?.trim();
-  if (fromEnv) return fromEnv;
+  const primary = process.env[envKey]?.trim();
+  if (primary) return primary;
+
+  const fallbackKeys = FALLBACK_ENV_KEYS_BY_CHAIN[chainId] ?? [];
+  for (const key of fallbackKeys) {
+    const val = process.env[key]?.trim();
+    if (val) return val;
+  }
+
   return DEFAULT_CHAIN_RPC_URLS[chainId];
 }
 

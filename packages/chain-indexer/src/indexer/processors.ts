@@ -1,5 +1,4 @@
-import { sql } from 'drizzle-orm';
-import type { Address } from 'viem';
+import { and, eq, like, sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import {
   listings,
@@ -15,14 +14,71 @@ import type {
   BidEventArgs,
   PurchaseEventArgs,
   OfferEventArgs,
+  RescindOfferEventArgs,
+  AcceptOfferEventArgs,
   ModifyListingArgs,
   CancelListingArgs,
   FinalizeListingArgs,
   EscrowEventArgs,
 } from '../types/events';
 
+const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
+
+/** Prefix used for synthetic highest-bid rows created by the on-chain snapshot seeder. */
+export const SNAPSHOT_BID_TX_PREFIX = 'snapshot:';
+
+function toBigInt(value: bigint | number | string): bigint {
+  return typeof value === 'bigint' ? value : BigInt(value);
+}
+
+function toTimestampDate(timestampSeconds: bigint | number): Date {
+  return new Date(Number(timestampSeconds) * 1000);
+}
+
+function listingWhere(chainId: number, listingId: string, marketplace: string) {
+  return and(
+    eq(listings.chainId, chainId),
+    eq(listings.listingId, listingId),
+    eq(listings.marketplace, marketplace)
+  );
+}
+
 /**
- * Process CreateListing event
+ * Compute updated auction start/end times when a bid arrives.
+ * Mirrors Manifold MarketplaceLib.bid():
+ *  1. Start-on-first-bid (`!hasBid && startTime === 0n`): startTime = timestamp, endTime = duration + timestamp
+ *  2. Anti-sniping (`extensionInterval > 0` and `endTime > timestamp` and `endTime - timestamp < extensionInterval`):
+ *     endTime = timestamp + extensionInterval
+ */
+export function computeBidTimingUpdate(params: {
+  hasBid: number;
+  startTime: bigint;
+  endTime: bigint;
+  extensionInterval: number;
+  bidTimestamp: bigint;
+}): { startTime: bigint; endTime: bigint } {
+  let nextStart = params.startTime;
+  let nextEnd = params.endTime;
+
+  if (params.hasBid === 0 && params.startTime === 0n) {
+    nextStart = params.bidTimestamp;
+    nextEnd = params.endTime + params.bidTimestamp;
+  }
+
+  if (params.extensionInterval > 0) {
+    const ext = BigInt(params.extensionInterval);
+    if (nextEnd > params.bidTimestamp && nextEnd - params.bidTimestamp < ext) {
+      nextEnd = params.bidTimestamp + ext;
+    }
+  }
+
+  return { startTime: nextStart, endTime: nextEnd };
+}
+
+/**
+ * Process CreateListing event.
+ * Note: MarketplaceLib's CreateListing event does not emit `seller`; pass `sellerOverride`
+ * resolved from `tx.from` (matching the subgraph) or on-chain `getListing().seller`.
  */
 export async function processCreateListing(
   tx: PostgresJsDatabase<Record<string, never>> | any,
@@ -30,14 +86,24 @@ export async function processCreateListing(
   args: ListingCreatedArgs,
   blockNumber: bigint,
   timestamp: bigint,
-  marketplace?: string
+  marketplace?: string,
+  sellerOverride?: string
 ): Promise<void> {
-  const normalizedSeller = (args.seller as string).toLowerCase();
+  const rawSeller = sellerOverride ?? args.seller;
+  if (!rawSeller) {
+    throw new Error(
+      `[Processors] CreateListing for listingId=${String(args.listingId)} on chain ${chainId} is missing seller (pass tx.from as sellerOverride)`
+    );
+  }
+  const normalizedSeller = rawSeller.toLowerCase();
   const normalizedErc20 = args.erc20 ? (args.erc20 as string).toLowerCase() : null;
   const normalizedVerifier = args.identityVerifier
     ? (args.identityVerifier as string).toLowerCase()
     : null;
-  const normalizedMarketplace = (marketplace || '0x0000000000000000000000000000000000000000').toLowerCase();
+  const normalizedMarketplace = (marketplace || ZERO_ADDRESS).toLowerCase();
+  const tsDate = toTimestampDate(timestamp);
+  const startTime = toBigInt(args.startTime);
+  const endTime = toBigInt(args.endTime);
 
   await tx
     .insert(listings)
@@ -46,55 +112,61 @@ export async function processCreateListing(
       listingId: args.listingId.toString(),
       marketplace: normalizedMarketplace,
       seller: normalizedSeller,
-      tokenAddress: '0x0000000000000000000000000000000000000000',
+      tokenAddress: ZERO_ADDRESS,
       tokenId: null,
       tokenSpec: 0,
       lazy: 0,
-      listingType: args.listingType,
+      listingType: Number(args.listingType),
       initialAmount: args.initialAmount.toString(),
-      totalAvailable: args.totalAvailable,
-      totalPerSale: args.totalPerSale,
+      totalAvailable: Number(args.totalAvailable),
+      totalPerSale: Number(args.totalPerSale),
       totalSold: 0,
-      startTime: args.startTime,
-      endTime: args.endTime,
-      extensionInterval: args.extensionInterval,
-      minIncrementBPS: args.minIncrementBPS,
+      startTime,
+      endTime,
+      extensionInterval: Number(args.extensionInterval),
+      minIncrementBPS: Number(args.minIncrementBPS),
       erc20: normalizedErc20,
       identityVerifier: normalizedVerifier,
-      marketplaceBPS: args.marketplaceBPS,
-      referrerBPS: args.referrerBPS,
+      marketplaceBPS: Number(args.marketplaceBPS),
+      referrerBPS: Number(args.referrerBPS),
       deliverBPS: 0,
       deliverFixed: '0',
       status: 'ACTIVE',
       hasBid: 0,
       finalized: 0,
-      createdAt: new Date(Number(timestamp) * 1000),
+      createdAt: tsDate,
       createdAtBlock: blockNumber,
-      updatedAt: new Date(Number(timestamp) * 1000),
+      updatedAt: tsDate,
       updatedAtBlock: blockNumber,
     })
     .onConflictDoUpdate({
       target: [listings.chainId, listings.listingId, listings.marketplace],
       set: {
         seller: normalizedSeller,
-        listingType: args.listingType,
+        listingType: Number(args.listingType),
         initialAmount: args.initialAmount.toString(),
-        totalAvailable: args.totalAvailable,
-        totalPerSale: args.totalPerSale,
-        startTime: args.startTime,
-        endTime: args.endTime,
-        extensionInterval: args.extensionInterval,
-        minIncrementBPS: args.minIncrementBPS,
+        totalAvailable: Number(args.totalAvailable),
+        totalPerSale: Number(args.totalPerSale),
+        startTime,
+        endTime,
+        extensionInterval: Number(args.extensionInterval),
+        minIncrementBPS: Number(args.minIncrementBPS),
         erc20: normalizedErc20,
         identityVerifier: normalizedVerifier,
-        marketplaceBPS: args.marketplaceBPS,
-        referrerBPS: args.referrerBPS,
-        updatedAt: new Date(Number(timestamp) * 1000),
+        marketplaceBPS: Number(args.marketplaceBPS),
+        referrerBPS: Number(args.referrerBPS),
+        createdAt: tsDate,
+        createdAtBlock: blockNumber,
+        updatedAt: tsDate,
         updatedAtBlock: blockNumber,
       },
     });
 }
 
+/**
+ * Process CreateListingTokenDetails event.
+ * Upserts so event emission order within the transaction can never silently drop token details.
+ */
 export async function processCreateListingTokenDetails(
   tx: PostgresJsDatabase<Record<string, never>> | any,
   chainId: number,
@@ -105,22 +177,59 @@ export async function processCreateListingTokenDetails(
 ): Promise<void> {
   const normalizedAddress = (args.address_ as string).toLowerCase();
   const normalizedMarketplace = marketplace.toLowerCase();
+  const tsDate = toTimestampDate(timestamp);
 
-  await tx.execute(sql`
-    UPDATE chain_indexer_listings
-    SET 
-      token_address = ${normalizedAddress},
-      token_id = ${args.id.toString()},
-      token_spec = ${args.spec},
-      lazy = ${args.lazy ? 1 : 0},
-      updated_at = ${new Date(Number(timestamp) * 1000)},
-      updated_at_block = ${blockNumber}
-    WHERE chain_id = ${chainId}
-      AND listing_id = ${args.listingId.toString()}
-      AND marketplace = ${normalizedMarketplace}
-  `);
+  await tx
+    .insert(listings)
+    .values({
+      chainId,
+      listingId: args.listingId.toString(),
+      marketplace: normalizedMarketplace,
+      seller: ZERO_ADDRESS,
+      tokenAddress: normalizedAddress,
+      tokenId: args.id.toString(),
+      tokenSpec: Number(args.spec),
+      lazy: args.lazy ? 1 : 0,
+      listingType: 0,
+      initialAmount: '0',
+      totalAvailable: 0,
+      totalPerSale: 0,
+      totalSold: 0,
+      startTime: 0n,
+      endTime: 0n,
+      extensionInterval: 0,
+      minIncrementBPS: 0,
+      erc20: null,
+      identityVerifier: null,
+      marketplaceBPS: 0,
+      referrerBPS: 0,
+      deliverBPS: 0,
+      deliverFixed: '0',
+      status: 'ACTIVE',
+      hasBid: 0,
+      finalized: 0,
+      createdAt: tsDate,
+      createdAtBlock: blockNumber,
+      updatedAt: tsDate,
+      updatedAtBlock: blockNumber,
+    })
+    .onConflictDoUpdate({
+      target: [listings.chainId, listings.listingId, listings.marketplace],
+      set: {
+        tokenAddress: normalizedAddress,
+        tokenId: args.id.toString(),
+        tokenSpec: Number(args.spec),
+        lazy: args.lazy ? 1 : 0,
+        updatedAt: tsDate,
+        updatedAtBlock: blockNumber,
+      },
+    });
 }
 
+/**
+ * Process CreateListingFees event.
+ * Upserts so event emission order within the transaction can never silently drop fees.
+ */
 export async function processCreateListingFees(
   tx: PostgresJsDatabase<Record<string, never>> | any,
   chainId: number,
@@ -130,18 +239,51 @@ export async function processCreateListingFees(
   marketplace: string
 ): Promise<void> {
   const normalizedMarketplace = marketplace.toLowerCase();
+  const tsDate = toTimestampDate(timestamp);
 
-  await tx.execute(sql`
-    UPDATE chain_indexer_listings
-    SET 
-      deliver_bps = ${args.deliverBPS},
-      deliver_fixed = ${args.deliverFixed.toString()},
-      updated_at = ${new Date(Number(timestamp) * 1000)},
-      updated_at_block = ${blockNumber}
-    WHERE chain_id = ${chainId}
-      AND listing_id = ${args.listingId.toString()}
-      AND marketplace = ${normalizedMarketplace}
-  `);
+  await tx
+    .insert(listings)
+    .values({
+      chainId,
+      listingId: args.listingId.toString(),
+      marketplace: normalizedMarketplace,
+      seller: ZERO_ADDRESS,
+      tokenAddress: ZERO_ADDRESS,
+      tokenId: null,
+      tokenSpec: 0,
+      lazy: 0,
+      listingType: 0,
+      initialAmount: '0',
+      totalAvailable: 0,
+      totalPerSale: 0,
+      totalSold: 0,
+      startTime: 0n,
+      endTime: 0n,
+      extensionInterval: 0,
+      minIncrementBPS: 0,
+      erc20: null,
+      identityVerifier: null,
+      marketplaceBPS: 0,
+      referrerBPS: 0,
+      deliverBPS: Number(args.deliverBPS),
+      deliverFixed: args.deliverFixed.toString(),
+      status: 'ACTIVE',
+      hasBid: 0,
+      finalized: 0,
+      createdAt: tsDate,
+      createdAtBlock: blockNumber,
+      updatedAt: tsDate,
+      updatedAtBlock: blockNumber,
+    })
+    .onConflictDoUpdate({
+      target: [listings.chainId, listings.listingId, listings.marketplace],
+      set: {
+        deliverBPS: Number(args.deliverBPS),
+        deliverFixed: args.deliverFixed.toString(),
+        updatedAt: tsDate,
+        updatedAtBlock: blockNumber,
+      },
+    });
 }
 
 export async function processBidEvent(
@@ -154,18 +296,22 @@ export async function processBidEvent(
   logIndex: number,
   marketplace: string
 ): Promise<void> {
+  const listingIdStr = args.listingId.toString();
   const normalizedBidder = (args.bidder as string).toLowerCase();
   const normalizedReferrer = args.referrer ? (args.referrer as string).toLowerCase() : null;
   const normalizedMarketplace = marketplace.toLowerCase();
+  const tsDate = toTimestampDate(timestamp);
 
   // Dedupe on (chain_id, tx_hash, log_index) — skip listing mutation if already seen
   const existing = await tx
     .select({ logIndex: bids.logIndex })
     .from(bids)
     .where(
-      sql`${bids.chainId} = ${chainId}
-        AND ${bids.transactionHash} = ${transactionHash}
-        AND ${bids.logIndex} = ${logIndex}`
+      and(
+        eq(bids.chainId, chainId),
+        eq(bids.transactionHash, transactionHash),
+        eq(bids.logIndex, logIndex)
+      )
     )
     .limit(1);
 
@@ -175,7 +321,7 @@ export async function processBidEvent(
 
   await tx.insert(bids).values({
     chainId,
-    listingId: args.listingId.toString(),
+    listingId: listingIdStr,
     referrer: normalizedReferrer,
     bidder: normalizedBidder,
     amount: args.amount.toString(),
@@ -185,24 +331,50 @@ export async function processBidEvent(
     logIndex,
   });
 
-  await tx.execute(sql`
-    UPDATE chain_indexer_listings
-    SET 
-      has_bid = 1,
-      start_time = CASE 
-        WHEN has_bid = 0 AND start_time = 0 THEN ${timestamp}
-        ELSE start_time
-      END,
-      end_time = CASE
-        WHEN has_bid = 0 AND start_time = 0 THEN end_time + ${timestamp}
-        ELSE end_time
-      END,
-      updated_at = ${new Date(Number(timestamp) * 1000)},
-      updated_at_block = ${blockNumber}
-    WHERE chain_id = ${chainId}
-      AND listing_id = ${args.listingId.toString()}
-      AND marketplace = ${normalizedMarketplace}
-  `);
+  // Remove any synthetic snapshot bid row for this listing once real on-chain bids arrive
+  await tx
+    .delete(bids)
+    .where(
+      and(
+        eq(bids.chainId, chainId),
+        eq(bids.listingId, listingIdStr),
+        like(bids.transactionHash, `${SNAPSHOT_BID_TX_PREFIX}%`)
+      )
+    );
+
+  const [currentListing] = await tx
+    .select({
+      hasBid: listings.hasBid,
+      startTime: listings.startTime,
+      endTime: listings.endTime,
+      extensionInterval: listings.extensionInterval,
+    })
+    .from(listings)
+    .where(listingWhere(chainId, listingIdStr, normalizedMarketplace))
+    .limit(1);
+
+  if (!currentListing) {
+    return;
+  }
+
+  const timing = computeBidTimingUpdate({
+    hasBid: currentListing.hasBid,
+    startTime: toBigInt(currentListing.startTime),
+    endTime: toBigInt(currentListing.endTime),
+    extensionInterval: currentListing.extensionInterval,
+    bidTimestamp: timestamp,
+  });
+
+  await tx
+    .update(listings)
+    .set({
+      hasBid: 1,
+      startTime: timing.startTime,
+      endTime: timing.endTime,
+      updatedAt: tsDate,
+      updatedAtBlock: blockNumber,
+    })
+    .where(listingWhere(chainId, listingIdStr, normalizedMarketplace));
 }
 
 export async function processPurchaseEvent(
@@ -215,18 +387,23 @@ export async function processPurchaseEvent(
   logIndex: number,
   marketplace: string
 ): Promise<void> {
+  const listingIdStr = args.listingId.toString();
   const normalizedBuyer = (args.buyer as string).toLowerCase();
   const normalizedReferrer = args.referrer ? (args.referrer as string).toLowerCase() : null;
   const normalizedMarketplace = marketplace.toLowerCase();
+  const tsDate = toTimestampDate(timestamp);
+  const purchaseCount = Number(args.count);
 
   // Dedupe: only bump total_sold when this purchase log is new
   const existing = await tx
     .select({ logIndex: purchases.logIndex })
     .from(purchases)
     .where(
-      sql`${purchases.chainId} = ${chainId}
-        AND ${purchases.transactionHash} = ${transactionHash}
-        AND ${purchases.logIndex} = ${logIndex}`
+      and(
+        eq(purchases.chainId, chainId),
+        eq(purchases.transactionHash, transactionHash),
+        eq(purchases.logIndex, logIndex)
+      )
     )
     .limit(1);
 
@@ -236,10 +413,10 @@ export async function processPurchaseEvent(
 
   await tx.insert(purchases).values({
     chainId,
-    listingId: args.listingId.toString(),
+    listingId: listingIdStr,
     referrer: normalizedReferrer,
     buyer: normalizedBuyer,
-    count: args.count,
+    count: purchaseCount,
     amount: args.amount.toString(),
     timestamp,
     blockNumber,
@@ -247,16 +424,14 @@ export async function processPurchaseEvent(
     logIndex,
   });
 
-  await tx.execute(sql`
-    UPDATE chain_indexer_listings
-    SET 
-      total_sold = total_sold + (${args.count} * total_per_sale),
-      updated_at = ${new Date(Number(timestamp) * 1000)},
-      updated_at_block = ${blockNumber}
-    WHERE chain_id = ${chainId}
-      AND listing_id = ${args.listingId.toString()}
-      AND marketplace = ${normalizedMarketplace}
-  `);
+  await tx
+    .update(listings)
+    .set({
+      totalSold: sql`${listings.totalSold} + (${purchaseCount} * ${listings.totalPerSale})`,
+      updatedAt: tsDate,
+      updatedAtBlock: blockNumber,
+    })
+    .where(listingWhere(chainId, listingIdStr, normalizedMarketplace));
 }
 
 export async function processOfferEvent(
@@ -290,6 +465,80 @@ export async function processOfferEvent(
     .onConflictDoNothing();
 }
 
+export async function processRescindOfferEvent(
+  tx: PostgresJsDatabase<Record<string, never>> | any,
+  chainId: number,
+  args: RescindOfferEventArgs,
+  blockNumber: bigint,
+  timestamp: bigint,
+  marketplace: string
+): Promise<void> {
+  const listingIdStr = args.listingId.toString();
+  const normalizedOfferer = (args.offerrer as string).toLowerCase();
+  const normalizedMarketplace = marketplace.toLowerCase();
+  const tsDate = toTimestampDate(timestamp);
+
+  await tx
+    .update(offers)
+    .set({
+      status: 'RESCINDED',
+      rescindedAt: timestamp,
+    })
+    .where(
+      and(
+        eq(offers.chainId, chainId),
+        eq(offers.listingId, listingIdStr),
+        eq(offers.offerer, normalizedOfferer),
+        eq(offers.status, 'PENDING')
+      )
+    );
+
+  await tx
+    .update(listings)
+    .set({
+      updatedAt: tsDate,
+      updatedAtBlock: blockNumber,
+    })
+    .where(listingWhere(chainId, listingIdStr, normalizedMarketplace));
+}
+
+export async function processAcceptOfferEvent(
+  tx: PostgresJsDatabase<Record<string, never>> | any,
+  chainId: number,
+  args: AcceptOfferEventArgs,
+  blockNumber: bigint,
+  timestamp: bigint,
+  marketplace: string
+): Promise<void> {
+  const listingIdStr = args.listingId.toString();
+  const normalizedOfferer = (args.offerrer as string).toLowerCase();
+  const normalizedMarketplace = marketplace.toLowerCase();
+  const tsDate = toTimestampDate(timestamp);
+
+  await tx
+    .update(offers)
+    .set({
+      status: 'ACCEPTED',
+      acceptedAt: timestamp,
+    })
+    .where(
+      and(
+        eq(offers.chainId, chainId),
+        eq(offers.listingId, listingIdStr),
+        eq(offers.offerer, normalizedOfferer),
+        eq(offers.status, 'PENDING')
+      )
+    );
+
+  await tx
+    .update(listings)
+    .set({
+      updatedAt: tsDate,
+      updatedAtBlock: blockNumber,
+    })
+    .where(listingWhere(chainId, listingIdStr, normalizedMarketplace));
+}
+
 export async function processModifyListing(
   tx: PostgresJsDatabase<Record<string, never>> | any,
   chainId: number,
@@ -299,19 +548,18 @@ export async function processModifyListing(
   marketplace: string
 ): Promise<void> {
   const normalizedMarketplace = marketplace.toLowerCase();
+  const tsDate = toTimestampDate(timestamp);
 
-  await tx.execute(sql`
-    UPDATE chain_indexer_listings
-    SET 
-      initial_amount = ${args.initialAmount.toString()},
-      start_time = ${args.startTime},
-      end_time = ${args.endTime},
-      updated_at = ${new Date(Number(timestamp) * 1000)},
-      updated_at_block = ${blockNumber}
-    WHERE chain_id = ${chainId}
-      AND listing_id = ${args.listingId.toString()}
-      AND marketplace = ${normalizedMarketplace}
-  `);
+  await tx
+    .update(listings)
+    .set({
+      initialAmount: args.initialAmount.toString(),
+      startTime: toBigInt(args.startTime),
+      endTime: toBigInt(args.endTime),
+      updatedAt: tsDate,
+      updatedAtBlock: blockNumber,
+    })
+    .where(listingWhere(chainId, args.listingId.toString(), normalizedMarketplace));
 }
 
 export async function processCancelListing(
@@ -323,17 +571,16 @@ export async function processCancelListing(
   marketplace: string
 ): Promise<void> {
   const normalizedMarketplace = marketplace.toLowerCase();
+  const tsDate = toTimestampDate(timestamp);
 
-  await tx.execute(sql`
-    UPDATE chain_indexer_listings
-    SET 
-      status = 'CANCELLED',
-      updated_at = ${new Date(Number(timestamp) * 1000)},
-      updated_at_block = ${blockNumber}
-    WHERE chain_id = ${chainId}
-      AND listing_id = ${args.listingId.toString()}
-      AND marketplace = ${normalizedMarketplace}
-  `);
+  await tx
+    .update(listings)
+    .set({
+      status: 'CANCELLED',
+      updatedAt: tsDate,
+      updatedAtBlock: blockNumber,
+    })
+    .where(listingWhere(chainId, args.listingId.toString(), normalizedMarketplace));
 }
 
 export async function processFinalizeListing(
@@ -345,18 +592,17 @@ export async function processFinalizeListing(
   marketplace: string
 ): Promise<void> {
   const normalizedMarketplace = marketplace.toLowerCase();
+  const tsDate = toTimestampDate(timestamp);
 
-  await tx.execute(sql`
-    UPDATE chain_indexer_listings
-    SET 
-      status = 'FINALIZED',
-      finalized = 1,
-      updated_at = ${new Date(Number(timestamp) * 1000)},
-      updated_at_block = ${blockNumber}
-    WHERE chain_id = ${chainId}
-      AND listing_id = ${args.listingId.toString()}
-      AND marketplace = ${normalizedMarketplace}
-  `);
+  await tx
+    .update(listings)
+    .set({
+      status: 'FINALIZED',
+      finalized: 1,
+      updatedAt: tsDate,
+      updatedAtBlock: blockNumber,
+    })
+    .where(listingWhere(chainId, args.listingId.toString(), normalizedMarketplace));
 }
 
 export async function processEscrowEvent(

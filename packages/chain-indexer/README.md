@@ -86,42 +86,30 @@ CRON_SECRET="your-secret-here"
 
 ### 3. Run Database Migrations
 
-The chain-indexer uses migrations in `packages/db/migrations/`:
-- `0026_chain_events.sql` - Raw event storage (on `main`; was 0030 on the relaunch branch)
-- `0027_marketplace_listings.sql` - Listings domain table
-- `0028_marketplace_events.sql` - Bids, purchases, offers, escrows
+The chain-indexer uses migrations in `packages/db/migrations/` (numbered `0030–0032` to match the relaunch branch and avoid colliding with `0026–0029`):
+- `0030_chain_events.sql` - Raw event storage (and `CREATE TABLE IF NOT EXISTS indexed_contracts` safety guarantee)
+- `0031_marketplace_listings.sql` - Listings domain table
+- `0032_marketplace_events.sql` - Bids, purchases, offers, escrows
 
 ```bash
-# From repo root
-cd packages/db
-
-# Run migrations in order
-psql $STORAGE_POSTGRES_URL < migrations/0030_chain_events.sql
-psql $STORAGE_POSTGRES_URL < migrations/0031_marketplace_listings.sql
-psql $STORAGE_POSTGRES_URL < migrations/0032_marketplace_events.sql
-
-# Or use your preferred migration tool
+# Recommended (production-safe — applies only 0030–0032 without re-running older seed migrations)
+pnpm db:migrate-chain-indexer
 ```
 
-**Note:** The `indexed_contracts` table already exists from migration `0023_add_collection_tables.sql`. Chain-indexer reuses this table for marketplace contract checkpoints.
+### 4. Seed Existing Listings + Optional Archive Backfill
 
-### 4. Initial Backfill (Optional)
+1. **Fast on-chain snapshot seed (~3 seconds, works on free PublicNode RPCs):**
+   Populates all existing Base + Ethereum listings and their current highest bids via `getListing()` multicalls, and advances checkpoints to safe chain head so the 1-minute Vercel cron immediately tracks all new events going forward:
+   ```bash
+   pnpm --filter @cryptoart/chain-indexer seed-listings
+   ```
 
-For local testing or initial setup, you can backfill events from contract deploy blocks:
-
-```typescript
-import { backfillContract, MARKETPLACE_CONTRACTS } from '@cryptoart/chain-indexer';
-
-// Backfill Base marketplace from deploy block
-await backfillContract(MARKETPLACE_CONTRACTS[0]);
-
-// Or backfill all contracts
-for (const config of MARKETPLACE_CONTRACTS) {
-  await backfillContract(config);
-}
-```
-
-**Note**: Backfilling thousands of blocks can take time and may hit RPC rate limits. Consider running in chunks or using a dedicated backfill script.
+2. **Full historical log backfill (requires archive RPC URLs in `CHAIN_8453_RPC_URL` / `CHAIN_1_RPC_URL`):**
+   Backfills full bid/purchase history, exact `CANCELLED`/`FINALIZED` statuses, and exact `created_at` timestamps without rewinding the live cron checkpoint:
+   ```bash
+   CHAIN_8453_RPC_URL=https://... CHAIN_1_RPC_URL=https://... \
+     pnpm --filter @cryptoart/chain-indexer backfill -- --chunk-size 10000
+   ```
 
 ## Usage
 

@@ -69,12 +69,13 @@ export async function updateCheckpoint(
 ): Promise<void> {
   const normalizedContract = contract.toLowerCase();
 
+  const checkpointNum = Number(lastBlock);
   await db
     .insert(indexedContracts)
     .values({
       contractAddress: normalizedContract,
       chainId,
-      lastIndexedBlock: Number(lastBlock),
+      lastIndexedBlock: checkpointNum,
       status: 'active',
       contractType,
       discoveredAt: new Date(),
@@ -82,7 +83,7 @@ export async function updateCheckpoint(
     .onConflictDoUpdate({
       target: [indexedContracts.contractAddress, indexedContracts.chainId],
       set: {
-        lastIndexedBlock: Number(lastBlock),
+        lastIndexedBlock: sql`GREATEST(${indexedContracts.lastIndexedBlock}, ${checkpointNum})`,
       },
     });
 }
@@ -144,19 +145,21 @@ export async function indexEventsTransaction(
       const result = await tx
         .insert(chainEvents)
         .values(values)
-        .onConflictDoNothing();
+        .onConflictDoNothing()
+        .returning({ logIndex: chainEvents.logIndex });
 
       eventsInserted = Array.isArray(result) ? result.length : 0;
     }
 
-    // Update checkpoint using indexed_contracts table
+    // Update checkpoint using indexed_contracts table (never move backwards)
     const normalizedContract = contract.toLowerCase();
+    const checkpointNum = Number(newCheckpoint);
     await tx
       .insert(indexedContracts)
       .values({
         contractAddress: normalizedContract,
         chainId,
-        lastIndexedBlock: Number(newCheckpoint),
+        lastIndexedBlock: checkpointNum,
         status: 'active',
         contractType,
         discoveredAt: new Date(),
@@ -164,7 +167,7 @@ export async function indexEventsTransaction(
       .onConflictDoUpdate({
         target: [indexedContracts.contractAddress, indexedContracts.chainId],
         set: {
-          lastIndexedBlock: Number(newCheckpoint),
+          lastIndexedBlock: sql`GREATEST(${indexedContracts.lastIndexedBlock}, ${checkpointNum})`,
         },
       });
 

@@ -15,6 +15,7 @@
     "db:studio": "drizzle-kit studio",
     
     "db:migrate-all": "tsx scripts/migrate-all.ts",
+    "db:migrate-chain-indexer": "tsx scripts/migrate-chain-indexer.ts",
     "db:migrate-admin": "tsx scripts/migrate-admin-tables.ts",
     "db:migrate-allowlist": "tsx scripts/migrate-allowlist-signatures.ts",
     "db:migrate-optimize-indexes": "tsx scripts/migrate-optimize-indexes.ts",

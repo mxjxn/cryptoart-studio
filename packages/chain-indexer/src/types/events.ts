@@ -52,17 +52,22 @@ export interface IndexingResult {
 }
 
 /**
- * Marketplace event types (for domain-specific processing)
+ * Marketplace event types (for domain-specific processing).
+ * Note: viem decodes Solidity uint8/uint16/uint24/uint40/uint48 as JS `number`
+ * while uint240/uint256 decode as `bigint`. `CreateListing` does NOT emit `seller`
+ * in the ABI — the indexer resolves seller from the transaction sender (`tx.from`)
+ * or on-chain `getListing(listingId).seller`.
  */
 export interface ListingCreatedArgs {
-  listingId: bigint;
-  seller: Address;
+  listingId: bigint | number;
+  /** Optional: absent in real MarketplaceLib logs; supplied via tx.from / sellerOverride. */
+  seller?: Address;
   listingType: number;
   initialAmount: bigint;
   totalAvailable: number;
   totalPerSale: number;
-  startTime: bigint;
-  endTime: bigint;
+  startTime: bigint | number;
+  endTime: bigint | number;
   extensionInterval: number;
   minIncrementBPS: number;
   erc20: Address;
@@ -72,7 +77,7 @@ export interface ListingCreatedArgs {
 }
 
 export interface ListingTokenDetailsArgs {
-  listingId: bigint;
+  listingId: bigint | number;
   id: bigint; // tokenId
   address_: Address; // tokenAddress
   spec: number; // tokenSpec
@@ -80,20 +85,20 @@ export interface ListingTokenDetailsArgs {
 }
 
 export interface ListingFeesArgs {
-  listingId: bigint;
+  listingId: bigint | number;
   deliverBPS: number;
   deliverFixed: bigint;
 }
 
 export interface BidEventArgs {
-  listingId: bigint;
+  listingId: bigint | number;
   referrer: Address;
   bidder: Address;
   amount: bigint;
 }
 
 export interface PurchaseEventArgs {
-  listingId: bigint;
+  listingId: bigint | number;
   referrer: Address;
   buyer: Address;
   count: number;
@@ -101,27 +106,39 @@ export interface PurchaseEventArgs {
 }
 
 export interface OfferEventArgs {
-  listingId: bigint;
+  listingId: bigint | number;
   referrer: Address;
   offerrer: Address; // Note: typo in ABI
   amount: bigint;
 }
 
+export interface RescindOfferEventArgs {
+  listingId: bigint | number;
+  offerrer: Address; // Note: typo in ABI
+  amount: bigint;
+}
+
+export interface AcceptOfferEventArgs {
+  listingId: bigint | number;
+  offerrer: Address; // Note: typo in ABI
+  amount: bigint;
+}
+
 export interface ModifyListingArgs {
-  listingId: bigint;
+  listingId: bigint | number;
   initialAmount: bigint;
-  startTime: bigint;
-  endTime: bigint;
+  startTime: bigint | number;
+  endTime: bigint | number;
 }
 
 export interface CancelListingArgs {
-  listingId: bigint;
-  holder: Address;
-  holdCount: number;
+  listingId: bigint | number;
+  requestor?: Address;
+  holdbackBPS?: number;
 }
 
 export interface FinalizeListingArgs {
-  listingId: bigint;
+  listingId: bigint | number;
 }
 
 export interface EscrowEventArgs {

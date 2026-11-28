@@ -28,6 +28,7 @@ export * from './indexer/database';
 export * from './indexer/indexer';
 export * from './indexer/processors';
 export * from './indexer/factory-watcher';
+export * from './indexer/snapshot-seeder';
 export * from './read/listing-map';
 export * from './read/listings-reader';
 

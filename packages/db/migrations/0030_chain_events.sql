@@ -1,7 +1,21 @@
--- Chain event indexer: raw events table
+-- Chain event indexer: raw events table + checkpoint table guarantee
 -- Description: Generic chain events storage for marketplace and factory events
 -- This table stores all indexed events in a generic format for replay and debugging
 -- Domain-specific tables (listings, bids, etc.) are derived from these raw events
+
+-- Ensure shared checkpoint table exists even if collection migration 0023 was not applied yet
+CREATE TABLE IF NOT EXISTS indexed_contracts (
+  contract_address TEXT NOT NULL,
+  chain_id INTEGER NOT NULL DEFAULT 8453,
+  last_indexed_block BIGINT NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'active',
+  contract_type TEXT NOT NULL DEFAULT 'such_collection',
+  discovered_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  error_message TEXT,
+  PRIMARY KEY (contract_address, chain_id)
+);
+
+CREATE INDEX IF NOT EXISTS indexed_contracts_status_idx ON indexed_contracts (status);
 
 CREATE TABLE IF NOT EXISTS chain_events (
   chain_id INTEGER NOT NULL,

@@ -28,9 +28,20 @@ if (!connectionString) {
   process.exit(1);
 }
 
+const fromArgIdx = process.argv.indexOf('--from');
+const minPrefix =
+  fromArgIdx !== -1 && process.argv[fromArgIdx + 1]
+    ? parseInt(process.argv[fromArgIdx + 1], 10)
+    : 0;
+
 const migrationsDir = resolve(__dirname, '../migrations');
 const MIGRATIONS = readdirSync(migrationsDir)
   .filter((file) => file.endsWith('.sql'))
+  .filter((file) => {
+    const match = file.match(/^(\d+)_/);
+    const prefix = match ? parseInt(match[1], 10) : 0;
+    return Number.isNaN(minPrefix) ? true : prefix >= minPrefix;
+  })
   .sort((a, b) => {
     const getPrefix = (filename: string) => {
       const match = filename.match(/^(\d+)_/);
