@@ -3,8 +3,8 @@
 import { Suspense, use, useState, useCallback, useEffect } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
+import { getAccount } from '@wagmi/core';
 import {
-  getAccount,
   useSendTransaction,
   useWaitForTransactionReceipt,
   useSwitchChain,
