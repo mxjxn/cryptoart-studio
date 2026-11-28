@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { request, gql } from 'graphql-request';
 import { getDatabase, userCache, inArray } from '@cryptoart/db';
+import { fetchIndexerPurchasesByListingId } from '@cryptoart/chain-indexer';
 import { discoverAndCacheUsers } from '~/lib/server/user-discovery';
 import { getConfiguredSubgraphEndpoints } from '~/lib/server/subgraph-endpoints';
+import { getListingsSource } from '~/lib/server/listings-source';
 
 const getSubgraphHeaders = (): Record<string, string> => {
   const apiKey = process.env.GRAPH_STUDIO_API_KEY;
@@ -64,37 +66,66 @@ export async function GET(
       return NextResponse.json({ error: 'Invalid chainId query param' }, { status: 400 });
     }
 
-    const endpoints = getConfiguredSubgraphEndpoints();
-    const endpointsToQuery =
-      chainId == null ? endpoints : endpoints.filter((e) => e.chainId === chainId);
-
-    if (endpointsToQuery.length === 0) {
-      return NextResponse.json({ buyers: [] }, { status: 200 });
-    }
     const db = getDatabase();
 
-    const headers = getSubgraphHeaders();
-    const settled = await Promise.all(
-      endpointsToQuery.map(async (ep) => {
-        const purchasesData = await request<{
-          purchases: Array<{
-            id: string;
-            buyer: string;
-            count: number;
-            amount: string;
-            timestamp: string;
-            transactionHash: string;
-          }>;
-        }>(
-          ep.url,
-          PURCHASES_BY_LISTING_QUERY,
-          { listingId },
-          headers
-        );
+    let settled: Array<{
+      chainId: number;
+      purchases: Array<{
+        id: string;
+        buyer: string;
+        count: number;
+        amount: string;
+        timestamp: string;
+        transactionHash: string;
+      }>;
+    }> | null = null;
 
-        return { chainId: ep.chainId, purchases: purchasesData.purchases ?? [] };
-      })
-    );
+    if (getListingsSource() === 'indexer') {
+      try {
+        settled = await fetchIndexerPurchasesByListingId(
+          listingId,
+          chainId ?? undefined
+        );
+      } catch (indexerError) {
+        console.warn(
+          `[purchases/${listingId}] Indexer query failed, falling back to subgraph:`,
+          indexerError
+        );
+      }
+    }
+
+    if (settled === null) {
+      const endpoints = getConfiguredSubgraphEndpoints();
+      const endpointsToQuery =
+        chainId == null ? endpoints : endpoints.filter((e) => e.chainId === chainId);
+
+      if (endpointsToQuery.length === 0) {
+        return NextResponse.json({ buyers: [] }, { status: 200 });
+      }
+
+      const headers = getSubgraphHeaders();
+      settled = await Promise.all(
+        endpointsToQuery.map(async (ep) => {
+          const purchasesData = await request<{
+            purchases: Array<{
+              id: string;
+              buyer: string;
+              count: number;
+              amount: string;
+              timestamp: string;
+              transactionHash: string;
+            }>;
+          }>(
+            ep.url,
+            PURCHASES_BY_LISTING_QUERY,
+            { listingId },
+            headers
+          );
+
+          return { chainId: ep.chainId, purchases: purchasesData.purchases ?? [] };
+        })
+      );
+    }
 
     if (chainId == null) {
       const nonEmpty = settled.filter((r) => r.purchases.length > 0);
