@@ -28,7 +28,11 @@
     "services:restart": "docker-compose restart",
     "services:logs": "docker-compose logs -f",
     "services:clean": "docker-compose down -v",
-    "services:status": "docker-compose ps"
+    "services:status": "docker-compose ps",
+    "dev:social": "pnpm --dir apps/social dev",
+    "build:social": "pnpm --dir apps/social build",
+    "test:social": "pnpm --dir apps/social test",
+    "setup:social": "pnpm --dir apps/social setup"
   },
   "dependencies": {
     "@mxjxn/lssvm-abis": "^0.1.0"
@@ -36,6 +40,7 @@
   "devDependencies": {
     "concurrently": "^9.1.2",
     "prettier": "^3.6.2",
+    "supabase": "^3.1.0",
     "turbo": "^2.5.8",
     "typescript": "5.9.2"
   },
