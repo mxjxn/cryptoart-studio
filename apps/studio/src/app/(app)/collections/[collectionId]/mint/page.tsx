@@ -4,6 +4,7 @@ import { Suspense, use, useState, useCallback, useEffect } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
+  getAccount,
   useSendTransaction,
   useWaitForTransactionReceipt,
   useSwitchChain,
@@ -21,6 +22,7 @@ import {
 } from '~/app/media/pinArtwork';
 import { usePinnedMedia } from '~/app/media/usePinnedMedia';
 import { listingHandoffPath } from '~/components/listing/handoff';
+import { wagmiConfig } from '~/components/providers/WagmiProvider';
 import { Stepper } from '~/components/ui/Stepper';
 import { DropZone } from '~/components/ui/DropZone';
 import { useCollection } from '~/hooks/useCollections';
@@ -195,7 +197,8 @@ function MintWizard({
     setMintPhase('pinning');
     setPinLog([]);
     await ensureSession();
-    const config = mediaConfig ?? await fetchMediaPinConfig();
+    // Always re-read config on retry so env / network guidance is fresh.
+    const config = await fetchMediaPinConfig();
     setMediaConfig(config);
     const blocked = pinBlockedReason(config);
     if (blocked) throw new Error(blocked);
@@ -206,7 +209,7 @@ function MintWizard({
       attributes: metadata.attributes,
       animationUrl: metadata.animationUrl || undefined,
       address,
-      chainId,
+      chainId: () => getAccount(wagmiConfig).chainId,
       config,
       signTypedData: (args) => signTypedDataAsync(args),
       switchChain: (nextChainId) => switchChainAsync({ chainId: nextChainId }),
@@ -222,13 +225,15 @@ function MintWizard({
     if (!address) return;
     setMintBusy(true);
     setMintError(null);
+    setMintPhase('idle');
     try {
       const pinned = await ensurePinned();
       setMintPhase('minting');
       const collectionChainId = typeof collection?.chainId === 'number' ? collection.chainId : null;
+      const walletChainId = getAccount(wagmiConfig).chainId;
       if (
         collectionChainId &&
-        chainId !== collectionChainId &&
+        walletChainId !== collectionChainId &&
         (collectionChainId === base.id || collectionChainId === baseSepolia.id || collectionChainId === mainnet.id)
       ) {
         await switchChainAsync({ chainId: collectionChainId });

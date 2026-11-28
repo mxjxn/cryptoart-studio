@@ -41,7 +41,8 @@ export type PinArtworkInput = {
   attributes?: Array<{ trait_type: string; value: string }>;
   animationUrl?: string;
   address: `0x${string}`;
-  chainId: number | undefined;
+  /** Current wallet chain, or a getter so retries see a just-switched network. */
+  chainId: number | undefined | (() => number | undefined);
   config: MediaPinConfig;
   signTypedData: Parameters<typeof signExactUsdcPayment>[0]['signTypedData'];
   switchChain: (chainId: number) => Promise<unknown>;
@@ -131,9 +132,16 @@ export async function pinArtwork(input: PinArtworkInput): Promise<PinArtworkResu
   } else {
     const paymentChainId = chainIdFromNetwork(requirement.network);
     if (paymentChainId == null) throw new Error(`Unsupported payment network ${requirement.network}`);
-    if (input.chainId !== paymentChainId) {
+    const readChainId = () =>
+      typeof input.chainId === 'function' ? input.chainId() : input.chainId;
+    if (readChainId() !== paymentChainId) {
       note(`Switching wallet to ${networkLabel(requirement.network)}.`);
       await input.switchChain(paymentChainId);
+    }
+    if (readChainId() !== paymentChainId) {
+      throw new Error(
+        `Wallet is still on the wrong network. Switch to ${networkLabel(requirement.network)} in the header, then try again.`,
+      );
     }
     note(`Sign the USDC authorization for ${quote.usdcDisplay} USDC.`);
     paymentHeader = await signExactUsdcPayment({
