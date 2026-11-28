@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@cryptoart/db": "file:../../packages/db",
+    "@cryptoart/generative": "file:../../packages/generative",
     "@cryptoart/identity": "file:../../packages/identity",
     "@cryptoart/marketplace": "file:../../packages/marketplace",
     "@cryptoart/media": "file:../../packages/media",
