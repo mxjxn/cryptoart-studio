@@ -3,20 +3,34 @@
 import { Suspense, use, useState, useCallback, useEffect } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { useSendTransaction, useWaitForTransactionReceipt, useSwitchChain } from 'wagmi';
+import {
+  useSendTransaction,
+  useWaitForTransactionReceipt,
+  useSwitchChain,
+  useSignMessage,
+  useSignTypedData,
+} from 'wagmi';
 import { base, baseSepolia, mainnet } from 'wagmi/chains';
 import { describeTxFailure, tokenIdFromMintLogs } from '@cryptoart/marketplace';
+import {
+  fetchMediaPinConfig,
+  networkLabel,
+  pinArtwork,
+  pinBlockedReason,
+  type MediaPinConfig,
+} from '~/app/media/pinArtwork';
 import { usePinnedMedia } from '~/app/media/usePinnedMedia';
 import { listingHandoffPath } from '~/components/listing/handoff';
 import { Stepper } from '~/components/ui/Stepper';
 import { DropZone } from '~/components/ui/DropZone';
 import { useCollection } from '~/hooks/useCollections';
 import { useActiveWallet } from '~/hooks/useActiveWallet';
+import { useStudioSession } from '~/hooks/useStudioSession';
 import { txExplorerUrl } from '~/lib/txExplorer';
 import { cn } from '~/lib/utils';
 import { mintTokenUri } from './tokenUri';
 
-const STEPS = ['Upload', 'Metadata', 'Pin', 'Mint'];
+const STEPS = ['Upload', 'Metadata', 'Make permanent', 'Mint'];
 
 interface Attribute {
   trait_type: string;
@@ -54,6 +68,9 @@ function MintWizard({
   const { sendTransactionAsync, data: txHash } = useSendTransaction();
   const { data: receipt } = useWaitForTransactionReceipt({ hash: txHash });
   const { switchChainAsync } = useSwitchChain();
+  const { signMessageAsync } = useSignMessage();
+  const { signTypedDataAsync } = useSignTypedData();
+  const { session, verify } = useStudioSession();
 
   const opensOnPin = Boolean(search.get('jobId')?.trim()) || Boolean(mintTokenUri({
     jobId: null,
@@ -73,7 +90,6 @@ function MintWizard({
   const [maxSupply, setMaxSupply] = useState(0);
   const [supplyMode, setSupplyMode] = useState<'open' | 'limited'>('open');
   const initialJobId = search.get('jobId')?.trim() || null;
-  const [jobDraft, setJobDraft] = useState(initialJobId ?? '');
   const [jobId, setJobId] = useState<string | null>(initialJobId);
   const [refreshKey, setRefreshKey] = useState(0);
   const pinned = usePinnedMedia(jobId, refreshKey);
@@ -86,6 +102,12 @@ function MintWizard({
   const usingDevFallback = !jobId && Boolean(tokenUri);
   const [mintBusy, setMintBusy] = useState(false);
   const [mintError, setMintError] = useState<string | null>(null);
+  const [mediaConfig, setMediaConfig] = useState<MediaPinConfig | null>(null);
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [pinLog, setPinLog] = useState<string[]>([]);
+  const [showAdvancedJob, setShowAdvancedJob] = useState(Boolean(initialJobId));
+  const [jobDraft, setJobDraft] = useState(initialJobId ?? '');
 
   const tokenStandard = (collection?.tokenStandard as string | undefined) ?? 'erc721';
   const is1155 = tokenStandard === 'erc1155';
@@ -130,8 +152,9 @@ function MintWizard({
   }, []);
 
   const canContinue = (() => {
-    if (currentStep === 1) return true;
+    if (currentStep === 1) return Boolean(file) || Boolean(initialJobId) || usingDevFallback;
     if (currentStep === 2) {
+      if (!metadata.name.trim() && !initialJobId && !usingDevFallback) return false;
       if (is1155 && amount < 1) return false;
       if (is1155 && supplyMode === 'limited' && maxSupply < amount) return false;
       return true;
@@ -142,10 +165,70 @@ function MintWizard({
 
   const collectionName = collection?.name ?? 'Collection';
 
+  useEffect(() => {
+    let cancel = false;
+    fetchMediaPinConfig()
+      .then((config) => {
+        if (!cancel) setMediaConfig(config);
+      })
+      .catch(() => {
+        if (!cancel) setMediaConfig(null);
+      });
+    return () => {
+      cancel = true;
+    };
+  }, []);
+
   function loadJob() {
     const next = jobDraft.trim();
     setJobId(next || null);
     setRefreshKey((current) => current + 1);
+  }
+
+  async function ensureSession() {
+    if (!address || session.data?.address) return;
+    await verify.mutateAsync({
+      address,
+      chainId: chainId ?? 84532,
+      sign: (message) => signMessageAsync({ message }),
+    });
+  }
+
+  async function handleMakePermanent() {
+    if (!address || !file) {
+      setPinError('Choose an artwork file in the first step, then come back here.');
+      return;
+    }
+    setPinBusy(true);
+    setPinError(null);
+    setPinLog([]);
+    try {
+      await ensureSession();
+      const config = mediaConfig ?? await fetchMediaPinConfig();
+      setMediaConfig(config);
+      const blocked = pinBlockedReason(config);
+      if (blocked) throw new Error(blocked);
+      const result = await pinArtwork({
+        file,
+        title: metadata.name.trim() || file.name,
+        description: metadata.description,
+        attributes: metadata.attributes,
+        animationUrl: metadata.animationUrl || undefined,
+        address,
+        chainId,
+        config,
+        signTypedData: (args) => signTypedDataAsync(args),
+        switchChain: (nextChainId) => switchChainAsync({ chainId: nextChainId }),
+        onNote: (message) => setPinLog((current) => [...current, message]),
+      });
+      setJobId(result.jobId);
+      setRefreshKey((current) => current + 1);
+      setCurrentStep(4);
+    } catch (error) {
+      setPinError(error instanceof Error ? error.message : 'Could not make the artwork permanent.');
+    } finally {
+      setPinBusy(false);
+    }
   }
 
   async function handleMint() {
@@ -253,12 +336,20 @@ function MintWizard({
             name={metadata.name}
             description={metadata.description}
             attributes={metadata.attributes}
+            fileName={file?.name ?? null}
+            fileSize={file?.size ?? null}
+            mediaConfig={mediaConfig}
+            pinBusy={pinBusy}
+            pinError={pinError ?? pinned.error}
+            pinLog={pinLog}
+            onMakePermanent={() => void handleMakePermanent()}
+            showAdvancedJob={showAdvancedJob}
+            onToggleAdvanced={() => setShowAdvancedJob((value) => !value)}
             jobDraft={jobDraft}
             onJobDraft={setJobDraft}
             onLoadJob={loadJob}
             loading={pinned.loading}
-            error={pinned.error}
-            mintEnabled={pinned.pin?.mintEnabled === true}
+            mintEnabled={pinned.pin?.mintEnabled === true || Boolean(tokenUri)}
             tokenUri={tokenUri}
             usingDevFallback={usingDevFallback}
             gatewayUrl={pinned.pin?.gatewayUrl ?? null}
@@ -327,7 +418,7 @@ function StepUpload({
       <div>
         <h2 className="text-3xl font-bold">Upload artwork</h2>
         <p className="mt-3 text-muted">
-          Optional preview in this browser. The artwork that gets minted is the confirmed Arweave pin.
+          Pick the file you want to mint. Next you will name it, then pay once to store it permanently.
         </p>
       </div>
       <DropZone onFiles={onFiles} />
@@ -383,7 +474,7 @@ function StepMetadata({
         <div>
           <h2 className="text-3xl font-bold">Token metadata</h2>
           <p className="mt-3 text-muted">
-            Shown on this preview. The token URI is the confirmed pin, not this form.
+            This becomes the on-chain metadata after you make the artwork permanent.
           </p>
         </div>
         <div>
@@ -510,11 +601,19 @@ function StepPin({
   name,
   description,
   attributes,
+  fileName,
+  fileSize,
+  mediaConfig,
+  pinBusy,
+  pinError,
+  pinLog,
+  onMakePermanent,
+  showAdvancedJob,
+  onToggleAdvanced,
   jobDraft,
   onJobDraft,
   onLoadJob,
   loading,
-  error,
   mintEnabled,
   tokenUri,
   usingDevFallback,
@@ -524,61 +623,120 @@ function StepPin({
   name: string;
   description: string;
   attributes: Attribute[];
+  fileName: string | null;
+  fileSize: number | null;
+  mediaConfig: MediaPinConfig | null;
+  pinBusy: boolean;
+  pinError: string | null;
+  pinLog: string[];
+  onMakePermanent: () => void;
+  showAdvancedJob: boolean;
+  onToggleAdvanced: () => void;
   jobDraft: string;
   onJobDraft: (value: string) => void;
   onLoadJob: () => void;
   loading: boolean;
-  error: string | null;
   mintEnabled: boolean;
   tokenUri: string | null;
   usingDevFallback: boolean;
   gatewayUrl: string | null;
 }) {
+  const blocked = pinBlockedReason(mediaConfig);
+  const payNetwork = networkLabel(mediaConfig?.network ?? 'eip155:84532');
+
   return (
     <div className="grid grid-cols-1 gap-12 lg:grid-cols-[1fr_340px]">
       <div className="flex flex-col gap-6">
         <div>
-          <h2 className="text-3xl font-bold">Confirmed pin</h2>
+          <h2 className="text-3xl font-bold">Make it permanent</h2>
           <p className="mt-3 text-muted">
-            Pin the artwork on the paid Arweave page, then load that job here. Mint stays locked until the pin is confirmed.
+            One USDC payment stores the artwork forever. After that, you can mint.
           </p>
         </div>
-        <p className="text-sm">
-          <Link href="/media/upload" className="underline">
-            Open the paid pin page
-          </Link>
-        </p>
-        <label className="block text-sm font-semibold">
-          Upload job id
-          <input
-            className="studio-input mt-2"
-            value={jobDraft}
-            onChange={(event) => onJobDraft(event.target.value)}
-            placeholder="job id from the pin page"
-          />
-        </label>
-        <button type="button" className="studio-btn w-fit disabled:opacity-40" disabled={loading} onClick={onLoadJob}>
-          {loading ? 'Checking pin…' : 'Check pin'}
-        </button>
-        {error && <p className="text-sm text-error">{error}</p>}
-        {mintEnabled && tokenUri && (
-          <p className="text-sm font-medium text-foreground">
-            Confirmed metadata URI: {tokenUri}
-            {gatewayUrl ? (
-              <>
-                {' '}
-                <a className="underline" href={gatewayUrl} target="_blank" rel="noreferrer">
-                  Gateway
-                </a>
-              </>
-            ) : null}
+
+        <div className="rounded-lg border border-border p-4 text-sm">
+          <div className="flex justify-between gap-4 border-b border-border pb-3">
+            <span className="text-muted">Artwork</span>
+            <span className="max-w-[260px] truncate font-medium">
+              {fileName
+                ? `${fileName}${fileSize != null ? ` · ${(fileSize / 1024).toFixed(1)} KB` : ''}`
+                : 'No file yet — go back one step'}
+            </span>
+          </div>
+          <div className="mt-3 flex justify-between gap-4 border-b border-border pb-3">
+            <span className="text-muted">Title</span>
+            <span className="max-w-[260px] truncate font-medium">{name || 'Untitled'}</span>
+          </div>
+          <div className="mt-3 flex justify-between gap-4">
+            <span className="text-muted">Payment network</span>
+            <span className="font-medium">{payNetwork}</span>
+          </div>
+        </div>
+
+        {mediaConfig?.uploadMode === 'simulated' && (
+          <p className="text-sm text-muted">
+            This preview environment stores a test pin (not live Arweave) until a Turbo wallet is configured.
           </p>
         )}
-        {!mintEnabled && !usingDevFallback && !error && (
-          <p className="text-sm text-muted">Mint stays disabled until this job’s pin is confirmed.</p>
+        {blocked && <p className="text-sm text-error">{blocked}</p>}
+
+        {mintEnabled && tokenUri ? (
+          <div className="rounded-lg border border-border p-4 text-sm">
+            <p className="font-medium">Ready to mint</p>
+            <p className="mt-2 break-all font-mono text-xs">{tokenUri}</p>
+            {gatewayUrl ? (
+              <a className="mt-2 inline-block underline" href={gatewayUrl} target="_blank" rel="noreferrer">
+                Open gateway
+              </a>
+            ) : null}
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="studio-btn w-fit disabled:opacity-40"
+            disabled={pinBusy || !fileName || Boolean(blocked)}
+            onClick={onMakePermanent}
+          >
+            {pinBusy ? 'Working…' : 'Pay and make permanent'}
+          </button>
         )}
+
+        {pinError && <p className="text-sm text-error">{pinError}</p>}
+        {pinLog.length > 0 && (
+          <ol className="space-y-1 text-sm text-muted">
+            {pinLog.map((line, index) => (
+              <li key={`${index}-${line}`}>{line}</li>
+            ))}
+          </ol>
+        )}
+
         {usingDevFallback && tokenUri && (
-          <p className="text-sm text-muted">Dev fallback metadata URI (no job id): {tokenUri}</p>
+          <p className="text-sm text-muted">Dev fallback metadata URI: {tokenUri}</p>
+        )}
+
+        <button type="button" className="w-fit text-sm text-muted underline" onClick={onToggleAdvanced}>
+          {showAdvancedJob ? 'Hide advanced' : 'Already have a pin job?'}
+        </button>
+        {showAdvancedJob && (
+          <div className="flex flex-col gap-3 rounded-lg border border-dashed border-border p-4">
+            <label className="block text-sm font-semibold">
+              Upload job id
+              <input
+                className="studio-input mt-2"
+                value={jobDraft}
+                onChange={(event) => onJobDraft(event.target.value)}
+                placeholder="job id"
+              />
+            </label>
+            <button
+              type="button"
+              className="studio-btn-outline w-fit disabled:opacity-40"
+              disabled={loading}
+              onClick={onLoadJob}
+            >
+              {loading ? 'Checking…' : 'Use this job'}
+            </button>
+          </div>
         )}
       </div>
       <PreviewCard preview={preview} name={name} description={description} attributes={attributes} />
@@ -633,7 +791,7 @@ function StepMint({
           <p className="mt-3 text-muted">
             {usingDevFallback
               ? 'Uses the dev fallback metadata URI. '
-              : 'Uses the confirmed pin’s metadata URI. The button stays off until that pin is confirmed. '}
+              : 'Mints the permanent metadata link from the last step. '}
             {is1155 ? 'Multi-supply mint.' : '1/1 mint.'}
           </p>
         </div>

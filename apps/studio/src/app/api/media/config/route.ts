@@ -6,15 +6,19 @@ export const dynamic = 'force-dynamic';
 export async function GET() {
   const isProd = process.env.NODE_ENV === 'production';
   const isVercelProduction = process.env.VERCEL_ENV === 'production';
+  const isVercelPreview = process.env.VERCEL_ENV === 'preview';
   const allowMock = isVercelProduction
     ? false
     : resolveAllowMockPayment({
         CRYPTOART_MEDIA_ALLOW_MOCK_PAYMENT: process.env.CRYPTOART_MEDIA_ALLOW_MOCK_PAYMENT,
         NODE_ENV: process.env.NODE_ENV,
       });
-  const uploadMode = process.env.TURBO_PRIVATE_KEY
+  // Preview deploys report NODE_ENV=production. Without a Turbo key they still
+  // use the simulated uploader in platform.ts — do not call that "unconfigured".
+  const hasTurboKey = Boolean(process.env.TURBO_PRIVATE_KEY || process.env.ARWEAVE_JWK);
+  const uploadMode = hasTurboKey
     ? 'turbo'
-    : isProd
+    : isVercelProduction
       ? 'unconfigured'
       : 'simulated';
   const maxFileSize = process.env.CRYPTOART_MEDIA_MAX_FILE_SIZE
@@ -26,9 +30,11 @@ export async function GET() {
 
   return NextResponse.json({
     allowMockPayment: allowMock,
-    hasTurbo: Boolean(process.env.TURBO_PRIVATE_KEY || process.env.ARWEAVE_JWK),
+    hasTurbo: hasTurboKey,
     hasFacilitator: Boolean(process.env.X402_FACILITATOR_URL),
-    network: process.env.CRYPTOART_MEDIA_NETWORK ?? (isProd ? BASE_NETWORK : BASE_SEPOLIA_NETWORK),
+    network: process.env.CRYPTOART_MEDIA_NETWORK ?? (
+      isVercelProduction || (isProd && !isVercelPreview) ? BASE_NETWORK : BASE_SEPOLIA_NETWORK
+    ),
     uploadMode,
     uploaderType: process.env.ARWEAVE_UPLOADER || 'turbo',
     maxFileSize,
