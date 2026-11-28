@@ -2,11 +2,12 @@
 
 import Link from 'next/link';
 import { ThemeToggle } from '~/components/ThemeToggle';
+import { NetworkSwitcher } from '~/components/ui/NetworkSwitcher';
 import { WalletPill } from '~/components/ui/WalletPill';
 import { useActiveWallet } from '~/hooks/useActiveWallet';
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  const { address, isConnected, chainName } = useActiveWallet();
+  const { address, isConnected, chainName, chainId } = useActiveWallet();
 
   return (
     <>
@@ -34,12 +35,20 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         </div>
         <div className="flex items-center gap-3">
           <ThemeToggle />
+          {isConnected && <NetworkSwitcher />}
           {isConnected && address && <WalletPill address={address} chainName={chainName} />}
         </div>
       </header>
       {isConnected && (
         <div className="flex h-[35px] items-center gap-2 border-b border-border px-6 md:px-12">
-          <span className="text-[13px] text-muted">This wallet will sign transactions</span>
+          <span className="text-[13px] text-muted">
+            Signing as {chainName}
+            {chainId === 8453
+              ? ' — use Base for USDC permanence payments'
+              : chainId === 84532
+                ? ' — use Base Sepolia for test collections'
+                : ''}
+          </span>
         </div>
       )}
       <main className="flex-1">{children}</main>

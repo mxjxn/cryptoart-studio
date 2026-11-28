@@ -653,6 +653,11 @@ function StepMint({
             {' '}
             {is1155 ? 'Multi-supply mint.' : '1/1 mint.'}
           </p>
+          {needsPin && payNetwork === 'Base' && (
+            <p className="mt-2 text-sm text-muted">
+              Permanence pays in Base mainnet USDC. Use the header network switcher to Base for payment, then Studio switches back to the collection chain for mint.
+            </p>
+          )}
         </div>
         <div className="flex flex-col gap-3 text-sm">
           <div className="flex justify-between border-b border-border pb-3">
