@@ -46,7 +46,7 @@ cat > deployments/base-sepolia.json <<EOF
     "erc1155": "${FACTORY_1155}"
   },
   "solc": "0.8.27",
-  "optimizer": { "enabled": true, "runs": 1000 },
+  "optimizer": { "enabled": true, "runs": 200 },
   "notes": "Preview/test factories for branch deploys. Not production."
 }
 EOF
