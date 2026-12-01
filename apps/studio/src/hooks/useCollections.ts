@@ -3,7 +3,14 @@
 import { useQuery } from '@tanstack/react-query';
 import { useActiveWallet } from '~/hooks/useActiveWallet';
 
-interface Collection {
+export interface CollectionExtension {
+  id: string;
+  extensionAddress: string;
+  baseURI: string | null;
+  status: string;
+}
+
+export interface Collection {
   id: string;
   name: string;
   symbol: string;
@@ -17,6 +24,7 @@ interface Collection {
   imageUrl?: string | null;
   bannerUrl?: string | null;
   createdAt: string;
+  extensions?: CollectionExtension[];
 }
 
 interface CollectionsResponse {

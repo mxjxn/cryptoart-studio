@@ -1,6 +1,8 @@
 'use client';
 
-import { useCallback, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import { Suspense, useCallback, useMemo, useState } from 'react';
 import {
   GENERATIVE_TEMPLATES,
   buildStudioPreviewHtml,
@@ -12,6 +14,16 @@ import { cn } from '~/lib/utils';
 const DEFAULT_TEMPLATE: GenerativeTemplateId = 'p5-starter';
 
 export default function GenerativeStudioPage() {
+  return (
+    <Suspense fallback={<p className="px-20 py-16 text-muted">Loading generative editor…</p>}>
+      <GenerativeStudioPageInner />
+    </Suspense>
+  );
+}
+
+function GenerativeStudioPageInner() {
+  const search = useSearchParams();
+  const collectionId = search.get('collectionId');
   const [templateId, setTemplateId] = useState<GenerativeTemplateId>(DEFAULT_TEMPLATE);
   const [source, setSource] = useState(() => GENERATIVE_TEMPLATES[0].html);
   const [hue, setHue] = useState(210);
@@ -48,6 +60,11 @@ export default function GenerativeStudioPage() {
           derived values. Export HTML and pin it on the media page before minting with{' '}
           <code className="text-foreground">html/generative</code> metadata.
         </p>
+        {collectionId && (
+          <Link href={`/collections/${collectionId}/mint/generative`} className="studio-btn w-fit">
+            Parametric mint for this collection
+          </Link>
+        )}
       </header>
 
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-[280px_1fr]">

@@ -18,3 +18,15 @@ export {
   type GenerativeRuntimeSource,
 } from './preview';
 export { RUNTIME_SCRIPT_SRC, buildStudioPreviewHtml } from './studioPreview';
+export {
+  GENERATIVE_EXTENSION_BASE_URI,
+  GENERATIVE_PARAMS_BLOB_VERSION,
+  artistParamLabel,
+  decodeGenerativeParamsBlob,
+  encodeGenerativeParamsBlob,
+  generativeAnimationUrlQuery,
+  normalizeGenerativeParams,
+  type GenerativeParamValue,
+  type GenerativeParamsBlobDocument,
+  type GenerativeParamsMap,
+} from './parametric';

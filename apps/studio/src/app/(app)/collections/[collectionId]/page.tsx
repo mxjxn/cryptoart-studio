@@ -2,7 +2,10 @@
 
 import { use, useState } from 'react';
 import Link from 'next/link';
+import { useQueryClient } from '@tanstack/react-query';
 import { useCollection, useCollectionTokens, chainName } from '~/hooks/useCollections';
+import { GenerativeExtensionSettings } from '~/components/generative/GenerativeExtensionSettings';
+import { isGenerativeParametersExtension } from '~/lib/generativeExtension';
 import { useActiveWallet } from '~/hooks/useActiveWallet';
 import { ChainBadge } from '~/components/ui/ChainBadge';
 import { CopyAddress } from '~/components/ui/CopyAddress';
@@ -26,6 +29,7 @@ export default function CollectionPage({
   params: Promise<{ collectionId: string }>;
 }) {
   const { collectionId } = use(params);
+  const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<Tab>('tokens');
   const { isConnected } = useActiveWallet();
   const { data: collection, isLoading, error } = useCollection(collectionId);
@@ -126,6 +130,9 @@ export default function CollectionPage({
           <div className="mt-5 flex flex-wrap gap-2">
             {[
               { href: `/collections/${collectionId}/mint`, label: 'Mint' },
+              ...((collection.tokenStandard ?? 'erc721') === 'erc721'
+                ? [{ href: `/collections/${collectionId}/mint/generative`, label: 'Parametric generative' }]
+                : []),
               { href: `/collections/${collectionId}/lazy`, label: 'Lazy mint' },
               { href: `/collections/${collectionId}/blind`, label: 'Blind drop' },
               { href: `/collections/${collectionId}/burn-to-mint`, label: 'Burn to mint' },
@@ -154,7 +161,11 @@ export default function CollectionPage({
             listingEnabled={listingEnabled}
           />
         ) : (
-          <SettingsTab collection={collection} />
+          <SettingsTab
+            collection={collection}
+            collectionId={collectionId}
+            onExtensionSaved={() => queryClient.invalidateQueries({ queryKey: ['collection', collectionId] })}
+          />
         )}
       </div>
     </div>
@@ -310,7 +321,15 @@ function TokensTab({
 
 /* ─── Settings Tab ─── */
 
-function SettingsTab({ collection }: { collection: Record<string, unknown> }) {
+function SettingsTab({
+  collection,
+  collectionId,
+  onExtensionSaved,
+}: {
+  collection: Record<string, unknown> & { extensions?: import('~/hooks/useCollections').CollectionExtension[] };
+  collectionId: string;
+  onExtensionSaved: () => void;
+}) {
   const fields = [
     { label: 'Collection Name', value: collection.name as string },
     { label: 'Symbol', value: collection.symbol as string },
@@ -346,6 +365,12 @@ function SettingsTab({ collection }: { collection: Record<string, unknown> }) {
           ))}
         </div>
       </div>
+      <GenerativeExtensionSettings
+        collectionId={collectionId}
+        ownerAddress={collection.ownerAddress as string}
+        extensions={collection.extensions}
+        onSaved={onExtensionSaved}
+      />
     </div>
   );
 }

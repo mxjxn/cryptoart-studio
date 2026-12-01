@@ -72,3 +72,10 @@ Shipped at `/generative/cryptoart-runtime.js` (studio) and mirrored under `packa
 5. **Preview hook** — call `$cryptoart.notifyReady()` when the frame is stable.
 
 Starter templates live in `@cryptoart/generative` (`p5-starter`, `canvas-webgl`, `svg-starter`).
+
+## Studio parametric mint
+
+1. Deploy and register `GenerativeParametersExtension` on the collection (Settings → extension address).
+2. Open **Parametric generative** (`/collections/[id]/mint/generative`) or start from `/generative?collectionId=…`.
+3. Author HTML, set `artist.*` params (e.g. hue, speed), pay-pin HTML, then mint via `extension.mint(to, uri, paramsBlob)`.
+4. The API encodes `paramsBlob` as JSON (`v: 1`, normalized `artist.<key>` entries) for archival decoding; live viewers can still use URL `param.*` overrides.

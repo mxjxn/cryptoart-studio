@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { encodeFunctionData, isAddress } from 'viem';
 import { eq } from 'drizzle-orm';
-import { getDatabase, collections } from '@cryptoart/db';
+import { encodeGenerativeParamsBlob, type GenerativeParamsMap } from '@cryptoart/generative';
+import { buildGenerativeExtensionMintCalldata } from '@cryptoart/marketplace';
+import { getDatabase, collections, collectionExtensions } from '@cryptoart/db';
+import { pickGenerativeParametersExtension } from '~/lib/generativeExtension';
 
 const ERC721_MINT_ABI = [
   {
@@ -44,12 +47,18 @@ export async function POST(
       uploadJobId,
       amount = 1,
       maxSupply = 0,
+      mintMode = 'default',
+      extensionAddress,
+      generativeParams,
     } = body as {
       to?: string;
       metadataUri?: string;
       uploadJobId?: string;
       amount?: number;
       maxSupply?: number;
+      mintMode?: 'default' | 'generative';
+      extensionAddress?: string;
+      generativeParams?: GenerativeParamsMap;
     };
 
     if (!to || !isAddress(to)) {
@@ -72,7 +81,57 @@ export async function POST(
     const standard = (collection.tokenStandard as 'erc721' | 'erc1155' | null) ?? 'erc721';
     const contractAddress = collection.contractAddress as `0x${string}`;
 
+    let txTo = contractAddress;
     let data: `0x${string}`;
+
+    if (mintMode === 'generative') {
+      if (standard !== 'erc721') {
+        return NextResponse.json(
+          { error: 'Parametric generative mint requires an ERC-721 collection' },
+          { status: 400 },
+        );
+      }
+
+      const extensions = await db
+        .select()
+        .from(collectionExtensions)
+        .where(eq(collectionExtensions.collectionId, collectionId));
+
+      const resolvedExtension = pickGenerativeParametersExtension(
+        extensions,
+        extensionAddress?.trim() || null,
+      );
+
+      if (!resolvedExtension || !isAddress(resolvedExtension)) {
+        return NextResponse.json(
+          {
+            error:
+              'No GenerativeParametersExtension registered for this collection. Add the extension address under Collection settings.',
+          },
+          { status: 400 },
+        );
+      }
+
+      const paramsBlob = encodeGenerativeParamsBlob(generativeParams);
+      data = buildGenerativeExtensionMintCalldata(to as `0x${string}`, metadataUri, paramsBlob);
+      txTo = resolvedExtension as `0x${string}`;
+
+      return NextResponse.json({
+        txRequest: {
+          to: txTo,
+          data,
+          from: to,
+          chainId: collection.chainId,
+        },
+        tokenStandard: standard,
+        mintMode: 'generative',
+        extensionAddress: resolvedExtension,
+        paramsBlob,
+        uploadJobId: uploadJobId ?? null,
+        metadataUri,
+      });
+    }
+
     if (standard === 'erc1155') {
       const qty = Number(amount);
       const cap = Number(maxSupply);
@@ -97,12 +156,13 @@ export async function POST(
 
     return NextResponse.json({
       txRequest: {
-        to: contractAddress,
+        to: txTo,
         data,
         from: to,
         chainId: collection.chainId,
       },
       tokenStandard: standard,
+      mintMode: 'default',
       uploadJobId: uploadJobId ?? null,
       metadataUri,
     });
