@@ -3,20 +3,36 @@
 import { Suspense, use, useState, useCallback, useEffect } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { useSendTransaction, useWaitForTransactionReceipt, useSwitchChain } from 'wagmi';
+import { getAccount } from '@wagmi/core';
+import {
+  useSendTransaction,
+  useWaitForTransactionReceipt,
+  useSwitchChain,
+  useSignMessage,
+  useSignTypedData,
+} from 'wagmi';
 import { base, baseSepolia, mainnet } from 'wagmi/chains';
 import { describeTxFailure, tokenIdFromMintLogs } from '@cryptoart/marketplace';
+import {
+  fetchMediaPinConfig,
+  networkLabel,
+  pinArtwork,
+  pinBlockedReason,
+  type MediaPinConfig,
+} from '~/app/media/pinArtwork';
 import { usePinnedMedia } from '~/app/media/usePinnedMedia';
 import { listingHandoffPath } from '~/components/listing/handoff';
+import { wagmiConfig } from '~/components/providers/WagmiProvider';
 import { Stepper } from '~/components/ui/Stepper';
 import { DropZone } from '~/components/ui/DropZone';
 import { useCollection } from '~/hooks/useCollections';
 import { useActiveWallet } from '~/hooks/useActiveWallet';
+import { useStudioSession } from '~/hooks/useStudioSession';
 import { txExplorerUrl } from '~/lib/txExplorer';
 import { cn } from '~/lib/utils';
 import { mintTokenUri } from './tokenUri';
 
-const STEPS = ['Upload', 'Metadata', 'Pin', 'Mint'];
+const STEPS = ['Upload', 'Details', 'Mint'];
 
 interface Attribute {
   trait_type: string;
@@ -54,6 +70,9 @@ function MintWizard({
   const { sendTransactionAsync, data: txHash } = useSendTransaction();
   const { data: receipt } = useWaitForTransactionReceipt({ hash: txHash });
   const { switchChainAsync } = useSwitchChain();
+  const { signMessageAsync } = useSignMessage();
+  const { signTypedDataAsync } = useSignTypedData();
+  const { session, verify } = useStudioSession();
 
   const opensOnPin = Boolean(search.get('jobId')?.trim()) || Boolean(mintTokenUri({
     jobId: null,
@@ -73,7 +92,6 @@ function MintWizard({
   const [maxSupply, setMaxSupply] = useState(0);
   const [supplyMode, setSupplyMode] = useState<'open' | 'limited'>('open');
   const initialJobId = search.get('jobId')?.trim() || null;
-  const [jobDraft, setJobDraft] = useState(initialJobId ?? '');
   const [jobId, setJobId] = useState<string | null>(initialJobId);
   const [refreshKey, setRefreshKey] = useState(0);
   const pinned = usePinnedMedia(jobId, refreshKey);
@@ -85,7 +103,10 @@ function MintWizard({
   });
   const usingDevFallback = !jobId && Boolean(tokenUri);
   const [mintBusy, setMintBusy] = useState(false);
+  const [mintPhase, setMintPhase] = useState<'idle' | 'session' | 'pinning' | 'minting'>('idle');
   const [mintError, setMintError] = useState<string | null>(null);
+  const [mediaConfig, setMediaConfig] = useState<MediaPinConfig | null>(null);
+  const [pinLog, setPinLog] = useState<string[]>([]);
 
   const tokenStandard = (collection?.tokenStandard as string | undefined) ?? 'erc721';
   const is1155 = tokenStandard === 'erc1155';
@@ -130,33 +151,89 @@ function MintWizard({
   }, []);
 
   const canContinue = (() => {
-    if (currentStep === 1) return true;
+    if (currentStep === 1) return Boolean(file) || Boolean(initialJobId) || usingDevFallback;
     if (currentStep === 2) {
+      if (!metadata.name.trim() && !initialJobId && !usingDevFallback) return false;
       if (is1155 && amount < 1) return false;
       if (is1155 && supplyMode === 'limited' && maxSupply < amount) return false;
       return true;
     }
-    if (currentStep === 3) return Boolean(tokenUri);
-    return true;
+    return false;
   })();
 
   const collectionName = collection?.name ?? 'Collection';
+  const pinBlocked = pinBlockedReason(mediaConfig);
+  const needsPin = !tokenUri && !usingDevFallback;
 
-  function loadJob() {
-    const next = jobDraft.trim();
-    setJobId(next || null);
+  useEffect(() => {
+    let cancel = false;
+    fetchMediaPinConfig()
+      .then((config) => {
+        if (!cancel) setMediaConfig(config);
+      })
+      .catch(() => {
+        if (!cancel) setMediaConfig(null);
+      });
+    return () => {
+      cancel = true;
+    };
+  }, []);
+
+  async function ensureSession() {
+    if (!address || session.data?.address) return;
+    setMintPhase('session');
+    await verify.mutateAsync({
+      address,
+      chainId: chainId ?? 84532,
+      sign: (message) => signMessageAsync({ message }),
+    });
+  }
+
+  async function ensurePinned(): Promise<{ metadataUri: string; uploadJobId: string | null }> {
+    if (tokenUri) return { metadataUri: tokenUri, uploadJobId: jobId };
+    if (!address || !file) {
+      throw new Error('Choose an artwork file before minting.');
+    }
+    setMintPhase('pinning');
+    setPinLog([]);
+    await ensureSession();
+    // Always re-read config on retry so env / network guidance is fresh.
+    const config = await fetchMediaPinConfig();
+    setMediaConfig(config);
+    const blocked = pinBlockedReason(config);
+    if (blocked) throw new Error(blocked);
+    const result = await pinArtwork({
+      file,
+      title: metadata.name.trim() || file.name,
+      description: metadata.description,
+      attributes: metadata.attributes,
+      animationUrl: metadata.animationUrl || undefined,
+      address,
+      chainId: () => getAccount(wagmiConfig).chainId,
+      config,
+      signTypedData: (args) => signTypedDataAsync(args),
+      switchChain: (nextChainId) => switchChainAsync({ chainId: nextChainId }),
+      onNote: (message) => setPinLog((current) => [...current, message]),
+    });
+    setJobId(result.jobId);
     setRefreshKey((current) => current + 1);
+    if (!result.metadataUri) throw new Error('Pin finished without a metadata URI.');
+    return { metadataUri: result.metadataUri, uploadJobId: result.jobId };
   }
 
   async function handleMint() {
-    if (!address || !tokenUri) return;
+    if (!address) return;
     setMintBusy(true);
     setMintError(null);
+    setMintPhase('idle');
     try {
+      const pinned = await ensurePinned();
+      setMintPhase('minting');
       const collectionChainId = typeof collection?.chainId === 'number' ? collection.chainId : null;
+      const walletChainId = getAccount(wagmiConfig).chainId;
       if (
         collectionChainId &&
-        chainId !== collectionChainId &&
+        walletChainId !== collectionChainId &&
         (collectionChainId === base.id || collectionChainId === baseSepolia.id || collectionChainId === mainnet.id)
       ) {
         await switchChainAsync({ chainId: collectionChainId });
@@ -166,8 +243,8 @@ function MintWizard({
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           to: address,
-          metadataUri: tokenUri,
-          uploadJobId: jobId,
+          metadataUri: pinned.metadataUri,
+          uploadJobId: pinned.uploadJobId,
           amount: is1155 ? amount : undefined,
           maxSupply: is1155 ? (supplyMode === 'open' ? 0 : maxSupply) : undefined,
         }),
@@ -182,13 +259,20 @@ function MintWizard({
       const described = describeTxFailure(error instanceof Error ? error.message : 'Mint failed');
       setMintError(described.message);
       setMintBusy(false);
+      setMintPhase('idle');
     }
   }
 
   useEffect(() => {
-    if (!receipt || receipt.status === 'success') return;
+    if (!receipt) return;
+    if (receipt.status === 'success') {
+      setMintBusy(false);
+      setMintPhase('idle');
+      return;
+    }
     setMintError('The mint transaction reverted.');
     setMintBusy(false);
+    setMintPhase('idle');
   }, [receipt]);
 
   const mintedTokenId = receipt?.status === 'success' ? tokenIdFromMintLogs(receipt.logs) : null;
@@ -248,23 +332,6 @@ function MintWizard({
           />
         )}
         {currentStep === 3 && (
-          <StepPin
-            preview={shownPreview}
-            name={metadata.name}
-            description={metadata.description}
-            attributes={metadata.attributes}
-            jobDraft={jobDraft}
-            onJobDraft={setJobDraft}
-            onLoadJob={loadJob}
-            loading={pinned.loading}
-            error={pinned.error}
-            mintEnabled={pinned.pin?.mintEnabled === true}
-            tokenUri={tokenUri}
-            usingDevFallback={usingDevFallback}
-            gatewayUrl={pinned.pin?.gatewayUrl ?? null}
-          />
-        )}
-        {currentStep === 4 && (
           <StepMint
             metadataUri={tokenUri}
             usingDevFallback={usingDevFallback}
@@ -272,8 +339,15 @@ function MintWizard({
             name={metadata.name}
             description={metadata.description}
             attributes={metadata.attributes}
+            fileName={file?.name ?? null}
+            fileSize={file?.size ?? null}
+            mediaConfig={mediaConfig}
+            needsPin={needsPin}
+            pinBlocked={pinBlocked}
+            pinLog={pinLog}
             mintBusy={mintBusy}
-            mintError={mintError}
+            mintPhase={mintPhase}
+            mintError={mintError ?? pinned.error}
             txHash={txHash}
             mintedTokenId={mintedTokenId}
             listHref={listHref}
@@ -297,7 +371,7 @@ function MintWizard({
           >
             ← Back
           </button>
-          {currentStep < STEPS.length && (
+          {currentStep < 3 && (
             <button
               type="button"
               onClick={goNext}
@@ -327,7 +401,7 @@ function StepUpload({
       <div>
         <h2 className="text-3xl font-bold">Upload artwork</h2>
         <p className="mt-3 text-muted">
-          Optional preview in this browser. The artwork that gets minted is the confirmed Arweave pin.
+          Pick the file you want to mint. You will name it next, then mint in one step.
         </p>
       </div>
       <DropZone onFiles={onFiles} />
@@ -383,7 +457,7 @@ function StepMetadata({
         <div>
           <h2 className="text-3xl font-bold">Token metadata</h2>
           <p className="mt-3 text-muted">
-            Shown on this preview. The token URI is the confirmed pin, not this form.
+            This becomes the on-chain metadata when you mint.
           </p>
         </div>
         <div>
@@ -505,87 +579,6 @@ function StepMetadata({
   );
 }
 
-function StepPin({
-  preview,
-  name,
-  description,
-  attributes,
-  jobDraft,
-  onJobDraft,
-  onLoadJob,
-  loading,
-  error,
-  mintEnabled,
-  tokenUri,
-  usingDevFallback,
-  gatewayUrl,
-}: {
-  preview: string | null;
-  name: string;
-  description: string;
-  attributes: Attribute[];
-  jobDraft: string;
-  onJobDraft: (value: string) => void;
-  onLoadJob: () => void;
-  loading: boolean;
-  error: string | null;
-  mintEnabled: boolean;
-  tokenUri: string | null;
-  usingDevFallback: boolean;
-  gatewayUrl: string | null;
-}) {
-  return (
-    <div className="grid grid-cols-1 gap-12 lg:grid-cols-[1fr_340px]">
-      <div className="flex flex-col gap-6">
-        <div>
-          <h2 className="text-3xl font-bold">Confirmed pin</h2>
-          <p className="mt-3 text-muted">
-            Pin the artwork on the paid Arweave page, then load that job here. Mint stays locked until the pin is confirmed.
-          </p>
-        </div>
-        <p className="text-sm">
-          <Link href="/media/upload" className="underline">
-            Open the paid pin page
-          </Link>
-        </p>
-        <label className="block text-sm font-semibold">
-          Upload job id
-          <input
-            className="studio-input mt-2"
-            value={jobDraft}
-            onChange={(event) => onJobDraft(event.target.value)}
-            placeholder="job id from the pin page"
-          />
-        </label>
-        <button type="button" className="studio-btn w-fit disabled:opacity-40" disabled={loading} onClick={onLoadJob}>
-          {loading ? 'Checking pin…' : 'Check pin'}
-        </button>
-        {error && <p className="text-sm text-error">{error}</p>}
-        {mintEnabled && tokenUri && (
-          <p className="text-sm font-medium text-foreground">
-            Confirmed metadata URI: {tokenUri}
-            {gatewayUrl ? (
-              <>
-                {' '}
-                <a className="underline" href={gatewayUrl} target="_blank" rel="noreferrer">
-                  Gateway
-                </a>
-              </>
-            ) : null}
-          </p>
-        )}
-        {!mintEnabled && !usingDevFallback && !error && (
-          <p className="text-sm text-muted">Mint stays disabled until this job’s pin is confirmed.</p>
-        )}
-        {usingDevFallback && tokenUri && (
-          <p className="text-sm text-muted">Dev fallback metadata URI (no job id): {tokenUri}</p>
-        )}
-      </div>
-      <PreviewCard preview={preview} name={name} description={description} attributes={attributes} />
-    </div>
-  );
-}
-
 function StepMint({
   metadataUri,
   usingDevFallback,
@@ -593,7 +586,14 @@ function StepMint({
   name,
   description,
   attributes,
+  fileName,
+  fileSize,
+  mediaConfig,
+  needsPin,
+  pinBlocked,
+  pinLog,
   mintBusy,
+  mintPhase,
   mintError,
   txHash,
   mintedTokenId,
@@ -612,7 +612,14 @@ function StepMint({
   name: string;
   description: string;
   attributes: Attribute[];
+  fileName: string | null;
+  fileSize: number | null;
+  mediaConfig: MediaPinConfig | null;
+  needsPin: boolean;
+  pinBlocked: string | null;
+  pinLog: string[];
   mintBusy: boolean;
+  mintPhase: 'idle' | 'session' | 'pinning' | 'minting';
   mintError: string | null;
   txHash?: `0x${string}`;
   mintedTokenId: string | null;
@@ -625,23 +632,62 @@ function StepMint({
   supplyMode: 'open' | 'limited';
   maxSupply: number;
 }) {
+  const payNetwork = networkLabel(mediaConfig?.network ?? 'eip155:84532');
+  const primaryLabel = (() => {
+    if (receipt) return 'Minted';
+    if (txHash) return 'Waiting for confirmation…';
+    if (mintPhase === 'session') return 'Sign in…';
+    if (mintPhase === 'pinning') return 'Storing artwork…';
+    if (mintPhase === 'minting' || mintBusy) return 'Confirm mint in wallet…';
+    if (mintError) return needsPin ? 'Try again' : 'Mint';
+    if (needsPin) return 'Pay USDC & mint';
+    return 'Mint';
+  })();
+
   return (
     <div className="grid grid-cols-1 gap-12 lg:grid-cols-[1fr_340px]">
       <div className="flex flex-col gap-6">
         <div>
-          <h2 className="text-3xl font-bold">Mint on-chain</h2>
+          <h2 className="text-3xl font-bold">Mint</h2>
           <p className="mt-3 text-muted">
-            {usingDevFallback
-              ? 'Uses the dev fallback metadata URI. '
-              : 'Uses the confirmed pin’s metadata URI. The button stays off until that pin is confirmed. '}
+            {needsPin
+              ? `One action stores the artwork permanently (${payNetwork} USDC) and mints it on-chain.`
+              : usingDevFallback
+                ? 'Uses the metadata URI already attached to this page.'
+                : 'Artwork is already permanent. Confirm the mint in your wallet.'}
+            {' '}
             {is1155 ? 'Multi-supply mint.' : '1/1 mint.'}
           </p>
+          {needsPin && payNetwork === 'Base' && (
+            <p className="mt-2 text-sm text-muted">
+              Permanence pays in Base mainnet USDC. Use the header network switcher to Base for payment, then Studio switches back to the collection chain for mint.
+            </p>
+          )}
         </div>
         <div className="flex flex-col gap-3 text-sm">
           <div className="flex justify-between border-b border-border pb-3">
-            <span className="text-muted">Metadata URI</span>
-            <span className="max-w-[320px] truncate font-medium">{metadataUri ?? '—'}</span>
+            <span className="text-muted">Artwork</span>
+            <span className="max-w-[320px] truncate font-medium">
+              {fileName
+                ? `${fileName}${fileSize != null ? ` · ${(fileSize / 1024).toFixed(1)} KB` : ''}`
+                : '—'}
+            </span>
           </div>
+          <div className="flex justify-between border-b border-border pb-3">
+            <span className="text-muted">Title</span>
+            <span className="max-w-[320px] truncate font-medium">{name || 'Untitled'}</span>
+          </div>
+          {needsPin ? (
+            <div className="flex justify-between border-b border-border pb-3">
+              <span className="text-muted">Storage payment</span>
+              <span className="font-medium">{payNetwork} USDC</span>
+            </div>
+          ) : (
+            <div className="flex justify-between border-b border-border pb-3">
+              <span className="text-muted">Metadata URI</span>
+              <span className="max-w-[320px] truncate font-medium">{metadataUri ?? '—'}</span>
+            </div>
+          )}
           {is1155 && (
             <>
               <div className="flex justify-between border-b border-border pb-3">
@@ -657,15 +703,33 @@ function StepMint({
             </>
           )}
         </div>
+        {mediaConfig?.uploadMode === 'simulated' && needsPin && (
+          <p className="text-sm text-muted">
+            This preview stores a test pin until a Turbo wallet is configured.
+          </p>
+        )}
+        {pinBlocked && <p className="text-sm text-error">{pinBlocked}</p>}
         <button
           type="button"
           className="studio-btn w-fit disabled:opacity-40"
-          disabled={!metadataUri || receipt || (mintBusy && !mintError)}
+          disabled={
+            receipt
+            || (mintBusy && !mintError)
+            || Boolean(pinBlocked && needsPin)
+            || (!fileName && needsPin)
+          }
           onClick={onMint}
         >
-          {receipt ? 'Minted' : mintError ? 'Mint' : txHash ? 'Waiting for confirmation…' : mintBusy ? 'Confirm in wallet…' : 'Mint'}
+          {primaryLabel}
         </button>
         {mintError && <p className="text-sm text-error">{mintError}</p>}
+        {pinLog.length > 0 && (
+          <ol className="space-y-1 text-sm text-muted">
+            {pinLog.map((line, index) => (
+              <li key={`${index}-${line}`}>{line}</li>
+            ))}
+          </ol>
+        )}
         {txHash && <TxHashLine chainId={chainId} hash={txHash} confirmed={receipt} />}
         {receipt && (
           <div className="rounded-lg border border-border p-4 text-sm">

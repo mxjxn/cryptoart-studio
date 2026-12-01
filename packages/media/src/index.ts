@@ -27,9 +27,18 @@ export {
   requirementFromQuote,
   usdcEip712Domain,
 } from './x402';
-export { createGatewayArweave, createSimulatedArweave, createTurboArweave, createUnavailableArweave, metadataObject } from './arweave';
+export {
+  createDirectArweave,
+  createGatewayArweave,
+  createSimulatedArweave,
+  createTurboArweave,
+  createUnavailableArweave,
+  metadataObject,
+} from './arweave';
 export { createMemoryMediaStore, type MediaStore } from './store';
 export { createPostgresMediaStore } from './postgres';
 export { createMediaRouter } from './router';
 export { UPLOAD_JOB_STATUSES } from './types';
-export type { ArweaveAdapter, Facilitator, FileQuoteInput, UploadJob, UploadJobStatus, UploadQuote } from './types';
+export { MediaClient, tokenUriFromMetadata, arweaveGatewayUrls, buildTempUploadPathname } from './client';
+export type { ArweaveAdapter, Facilitator, FileQuoteInput, UploadJob, UploadJobStatus, UploadQuote, TempUploadResult, MetadataInput, ConfirmResult, JobStatusResult } from './types';
+export type { MediaConfig } from './client';

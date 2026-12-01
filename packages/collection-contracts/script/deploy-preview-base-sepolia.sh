@@ -46,7 +46,7 @@ cat > deployments/base-sepolia.json <<EOF
     "erc1155": "${FACTORY_1155}"
   },
   "solc": "0.8.27",
-  "optimizer": { "enabled": true, "runs": 1000 },
+  "optimizer": { "enabled": true, "runs": 200 },
   "notes": "Preview/test factories for branch deploys. Not production."
 }
 EOF
@@ -63,6 +63,7 @@ echo "[preview] ok"
 echo "CHAIN_84532_FACTORY_ADDRESS=${FACTORY_721}"
 echo "CHAIN_84532_ERC1155_FACTORY_ADDRESS=${FACTORY_1155}"
 echo "CHAIN_84532_START_BLOCK=${BLOCK}"
+echo "CHAIN_84532_FACTORY_START_BLOCK=${BLOCK}   # apps/jobs project (chain indexer factory watch)"
 echo
 echo "Set those on the Studio preview host (Vercel project env for this branch)."
 echo "Artifact: packages/collection-contracts/deployments/base-sepolia.json"

@@ -72,7 +72,7 @@ cat > deployments/anvil.json <<EOF
     "erc1155": "${COLLECTION_1155}"
   },
   "solc": "0.8.27",
-  "optimizer": { "enabled": true, "runs": 1000 },
+  "optimizer": { "enabled": true, "runs": 200 },
   "notes": "Local E2E proof. Not for production."
 }
 EOF

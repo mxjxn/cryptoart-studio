@@ -18,6 +18,7 @@
     "db:generate": "cd packages/db && pnpm db:generate",
     "db:migrate": "cd packages/db && pnpm db:migrate",
     "db:migrate-all": "cd packages/db && pnpm db:migrate-all",
+    "db:migrate-chain-indexer": "cd packages/db && pnpm db:migrate-chain-indexer",
     "db:push": "cd packages/db && pnpm db:push",
     "db:studio": "cd packages/db && pnpm db:studio",
     "db:verify": "cd packages/db && pnpm db:verify",

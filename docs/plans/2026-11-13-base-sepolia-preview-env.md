@@ -1,29 +1,35 @@
-# Base Sepolia preview factory env (2026-11-13)
+# Base Sepolia preview factory env (2026-11-28)
 
-Public on-chain addresses from tonight’s preview deploy. **Not secrets.**
+Public on-chain addresses from the redeploy after lazy/blind/burn-to-mint. **Not secrets.** Compiled with optimizer runs 200 so the ERC-721 factory fits under the EIP-170 limit.
 
 ```
-CHAIN_84532_FACTORY_ADDRESS=0xB25A4fcad3DbC9713116A84F975E90dE37416155
-CHAIN_84532_ERC1155_FACTORY_ADDRESS=0xAe92d913c1eEdD548b5afa508B6369F0FEf5aF2d
-CHAIN_84532_START_BLOCK=58162104
+CHAIN_84532_FACTORY_ADDRESS=0x71BA8D02b414fA6DBF6F2dB316067B0A11a39781
+CHAIN_84532_ERC1155_FACTORY_ADDRESS=0xeD0e7E10D7F797c6A14567D6f05677e1371efbd1
+CHAIN_84532_START_BLOCK=64862415
+CHAIN_84532_FACTORY_START_BLOCK=64862415
+CHAIN_84532_MARKETPLACE_ADDRESS=0xfd35bF63448595377d5bc2fCB435239Ba2AFB3ea
 ```
 
 | | |
 |--|--|
 | Owner | `0x9F8679C8F662fdF09654FE73BD3702eDeeD1B9f3` |
-| ERC-721 factory tx | `0x5f19824dd6386a58fd0164353f6c09f29b7ca6f6590a99784a66d94ae849795b` |
-| ERC-1155 factory tx | `0x25836a5c996b033a55fe18d659d548f34956dccb3693cddbf5246ced7ed915ba` |
+| ERC-721 factory tx | `0x29dc6fc579c944d5a55131baa739a419bb65f688ce4358d125166c365278892e` |
+| ERC-1155 factory tx | `0x80f90f2a20c49b26c6d973750cf589022bb70267d05024b5c61aab53cfc3df42` |
 | Artifact | `packages/collection-contracts/deployments/base-sepolia.json` |
 | Vercel project | `cryptoart-studio` → domain `cryptoart.studio` |
-| Latest prod URL | `https://cryptoart-studio-79zrejwta-max-jacksons-projects-045a7996.vercel.app` |
+| Preview with these factories | `https://cryptoart-studio-eiqhi96j6-max-jacksons-projects-045a7996.vercel.app` |
+
+The Nov 13 factories (`0xB25A…6155`, `0xAe92…aF2d`, start block `58162104`) are obsolete.
 
 ## Vercel
 
-These four vars are already set on Production / Preview / Development for `cryptoart-studio`:
+These vars are set on Production / Preview / Development for `cryptoart-studio`:
 
 - `CHAIN_84532_FACTORY_ADDRESS`
 - `CHAIN_84532_ERC1155_FACTORY_ADDRESS`
 - `CHAIN_84532_START_BLOCK`
+- `CHAIN_84532_FACTORY_START_BLOCK`
+- `CHAIN_84532_MARKETPLACE_ADDRESS`
 - `CHAIN_84532_RPC_URL`
 
 ### DNS (required for apex)

@@ -1,23 +1,23 @@
 {
-  "generatedAt": "2026-11-13T07:20:32.716Z",
-  "gitCommit": "8e989d8247264bddc82da2fc8d07e8ceae11249b",
+  "generatedAt": "2026-11-28T19:33:13.033Z",
+  "gitCommit": "54aac7a4788fc07a1ac077db9ba8c5304df88298",
   "solc": "0.8.27",
   "optimizer": {
     "enabled": true,
-    "runs": 1000
+    "runs": 200
   },
   "chains": [
     {
       "chainId": 84532,
       "name": "base-sepolia",
-      "startBlock": 58162104,
+      "startBlock": 64862415,
       "factories": {
-        "erc721": "0xB25A4fcad3DbC9713116A84F975E90dE37416155",
-        "erc1155": "0xAe92d913c1eEdD548b5afa508B6369F0FEf5aF2d"
+        "erc721": "0x71BA8D02b414fA6DBF6F2dB316067B0A11a39781",
+        "erc1155": "0xeD0e7E10D7F797c6A14567D6f05677e1371efbd1"
       },
       "deployTxHashes": {
-        "erc721": "0x5f19824dd6386a58fd0164353f6c09f29b7ca6f6590a99784a66d94ae849795b",
-        "erc1155": "0x25836a5c996b033a55fe18d659d548f34956dccb3693cddbf5246ced7ed915ba"
+        "erc721": "0x29dc6fc579c944d5a55131baa739a419bb65f688ce4358d125166c365278892e",
+        "erc1155": "0x80f90f2a20c49b26c6d973750cf589022bb70267d05024b5c61aab53cfc3df42"
       },
       "verified": {
         "erc721": false,

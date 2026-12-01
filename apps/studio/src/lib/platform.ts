@@ -15,6 +15,7 @@ import {
   createMemoryMediaStore,
   createMockFacilitator,
   createPostgresMediaStore,
+  createDirectArweave,
   createSimulatedArweave,
   createTurboArweave,
   createUnavailableArweave,
@@ -23,6 +24,7 @@ import {
 
 const postgresUrl = process.env.STORAGE_POSTGRES_URL || process.env.POSTGRES_URL;
 const isProd = process.env.NODE_ENV === 'production';
+const isVercelProduction = process.env.VERCEL_ENV === 'production';
 
 const identity = createIdentityRouter({
   store: postgresUrl ? createPostgresIdentityStore(postgresUrl) : createMemoryIdentityStore(),
@@ -35,16 +37,44 @@ let mediaPromise: ReturnType<typeof createMediaRouter> | Promise<ReturnType<type
 async function mediaRouter() {
   if (mediaPromise) return mediaPromise;
   mediaPromise = (async () => {
-    const allowMockPayment = resolveAllowMockPayment({
-      CRYPTOART_MEDIA_ALLOW_MOCK_PAYMENT: process.env.CRYPTOART_MEDIA_ALLOW_MOCK_PAYMENT,
-      NODE_ENV: process.env.NODE_ENV,
-    });
+    const allowMockPayment = isVercelProduction
+      ? false
+      : resolveAllowMockPayment({
+          CRYPTOART_MEDIA_ALLOW_MOCK_PAYMENT: process.env.CRYPTOART_MEDIA_ALLOW_MOCK_PAYMENT,
+          NODE_ENV: process.env.NODE_ENV,
+        });
+    const uploaderType = process.env.ARWEAVE_UPLOADER || 'turbo';
+    const isPreview = process.env.VERCEL_ENV === 'preview';
+    const turboKey = process.env.TURBO_PRIVATE_KEY;
+    const directKey = process.env.ARWEAVE_JWK;
 
-    const arweave = process.env.TURBO_PRIVATE_KEY
-      ? await createTurboArweave(process.env.TURBO_PRIVATE_KEY)
-      : isProd
-        ? createUnavailableArweave('TURBO_PRIVATE_KEY is required in production for Arweave uploads')
-        : createSimulatedArweave();
+    if (isVercelProduction && !process.env.X402_FACILITATOR_URL) {
+      throw new Error('X402_FACILITATOR_URL is required in production');
+    }
+
+    const treatAsProduction = isVercelProduction || (isProd && !isPreview);
+    const arweave = await (async () => {
+      if (treatAsProduction) {
+        if (uploaderType === 'direct') {
+          return directKey
+            ? createDirectArweave(directKey)
+            : createUnavailableArweave('ARWEAVE_JWK is required in production for direct uploads');
+        }
+        if (uploaderType === 'simulated') {
+          return createUnavailableArweave('ARWEAVE_UPLOADER=simulated is not allowed in production');
+        }
+        return turboKey
+          ? createTurboArweave(turboKey)
+          : createUnavailableArweave('TURBO_PRIVATE_KEY is required in production for Arweave uploads');
+      }
+
+      if (uploaderType === 'simulated' || (isPreview && allowMockPayment)) {
+        return createSimulatedArweave();
+      }
+      if (uploaderType === 'direct' && directKey) return createDirectArweave(directKey);
+      if (turboKey) return createTurboArweave(turboKey);
+      return createSimulatedArweave();
+    })();
 
     const facilitator = process.env.X402_FACILITATOR_URL
       ? await createHttpFacilitator(process.env.X402_FACILITATOR_URL, {
