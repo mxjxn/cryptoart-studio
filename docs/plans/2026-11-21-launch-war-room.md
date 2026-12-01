@@ -9,6 +9,31 @@ Canonical plan: `docs/plans/2026-11-13-relaunch-todo.md` (this file tracks the s
 
 ---
 
+## 0. STATUS — Dec 1 (post-deadline reality)
+
+**Launch did NOT happen on Nov 28.** New target date: undecided. State:
+
+- Merge train executed Nov 28: **#200, #201, #199, #203 all merged into the tip** (18:53–19:07).
+- **Sepolia factories redeployed** post-#200, recorded in `deployments/manifest.json` (721 `0x71BA8D02b414fA6DBF6F2dB316067B0A11a39781`, 1155 `0xeD0e7E10D7F797c6A14567D6f05677e1371efbd1`, startBlock 64862415). **Explorer verification: NOT done** (`verified: false`).
+- **Base + Ethereum factories: still `null`.** Still the critical path; operator-only.
+- Tip hardened post-merge: single pay-and-mint flow, header network switcher, chain re-read on mint retry (commits 28d969b0..9397a707).
+- **#212 merged to `main` Nov 28** — chain indexer hotfix + auction read path. Deviation from the all-at-once policy; tip merged main back in (c3876dad). Policy question for Max: is main now fair game for fixes, or still frozen until cutover?
+- **#213 OPEN (green):** Base ETH Turbo payment instead of platform USDC float. Merge candidate BEFORE launch — but its manual gates are unchecked: preview redeploy with `TURBO_PRIVATE_KEY`, large-file ETH pin, mint after chain switchback.
+- **#214 CLOSED unmerged Dec 1** (parametric generative minting) — no close reason. Overlaps draft #210. Awaiting Max's call: superseded by #210, or fenced?
+- Drafts #208 / #210 / #211 / #206: still open, still recommended fenced.
+- Social compose/signer gate (T10) and full rehearsal (T11): **no evidence either ran.**
+
+### Remaining gates to launch (unchanged + new)
+
+1. Decide #213: merge (then do its 3 manual tests) or fence.
+2. Max: verify Sepolia factories on Basescan, broadcast + verify Base/Eth factories, record manifest.
+3. Operator env: `TURBO_PRIVATE_KEY`, `X402_FACILITATOR_URL`, `STORAGE_POSTGRES_URL`, app FID, DNS.
+4. T9 (real wallet mint E2E on Sepolia) and T10/T11 (Social + full rehearsal) — the actual cutover gate.
+5. Clean-room Postgres drill.
+6. Decide whether `main` is still frozen (post-#212) and update policy note here.
+
+---
+
 ## 1. Merge train (tip stack) — merge in this order
 
 | # | PR | State | Gate to merge | Target day |
