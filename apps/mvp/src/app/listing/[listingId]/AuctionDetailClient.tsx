@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { sdk } from "@farcaster/miniapp-sdk";
 import { type Address } from "viem";
+import type { EnrichedAuctionData } from "~/lib/types";
 import { useAuctionDetail } from "~/hooks/useAuctionDetail";
 import { useArtistName } from "~/hooks/useArtistName";
 import { useUsername } from "~/hooks/useUsername";
@@ -35,6 +36,8 @@ import { getActionableWalletErrorMessage } from "~/lib/wallet-error-utils";
 interface AuctionDetailClientProps {
   listingId: string;
   listingApiChainId?: number;
+  /** Server-enriched listing; enables SSR of listing shell and avoids duplicate cold fetches. */
+  initialAuction?: EnrichedAuctionData | null;
 }
 
 // ReferralReader is intentionally isolated in its own Suspense boundary.
@@ -56,6 +59,7 @@ function ReferralReader({ onRef }: { onRef: (addr: string | null) => void }) {
 export default function AuctionDetailClient({
   listingId,
   listingApiChainId: listingApiChainIdProp,
+  initialAuction = null,
 }: AuctionDetailClientProps) {
   const [referralAddress, setReferralAddress] = useState<string | null>(null);
   const handleRef = useCallback((addr: string | null) => setReferralAddress(addr), []);
@@ -190,7 +194,12 @@ export default function AuctionDetailClient({
     setBuildingTimedOut,
     setPageStatus,
     loading,
-  } = useAuctionDetail({ listingId, listingApiChainId, referralAddress });
+  } = useAuctionDetail({
+    listingId,
+    listingApiChainId,
+    referralAddress,
+    initialAuction,
+  });
 
   const openInBrowser = useCallback(async () => {
     const url =

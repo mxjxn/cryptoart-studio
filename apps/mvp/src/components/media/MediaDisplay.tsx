@@ -29,6 +29,8 @@ interface MediaDisplayProps {
   className?: string;
   /** Max height for inline image (default ~⅔ viewport for listing heroes) */
   maxHeightClass?: string;
+  /** When false, defer loading the image until near the viewport (non-hero media). */
+  priority?: boolean;
   /** When no image (or error), use this CSS background instead of the default purple gradient */
   placeholderGradientCss?: string;
 }
@@ -53,6 +55,7 @@ export function MediaDisplay({
   className = "",
   maxHeightClass = "max-h-[min(66vh,85dvh)]",
   placeholderGradientCss,
+  priority = true,
 }: MediaDisplayProps) {
   const [imageError, setImageError] = useState(false);
   const [animationError, setAnimationError] = useState(false);
@@ -220,6 +223,9 @@ export function MediaDisplay({
             key={imgSrc}
             src={imgSrc}
             alt={alt}
+            loading={priority ? "eager" : "lazy"}
+            decoding="async"
+            fetchPriority={priority ? "high" : "auto"}
             className={`${maxHeightClass} w-full object-contain transition-opacity duration-200 ${
               imageLoaded ? "opacity-100" : "opacity-0"
             }`}
@@ -233,6 +239,9 @@ export function MediaDisplay({
             key={imgSrc}
             src={imgSrc}
             alt={alt}
+            loading={priority ? "eager" : "lazy"}
+            decoding="async"
+            fetchPriority={priority ? "high" : "auto"}
             className={`${maxHeightClass} w-full object-contain transition-opacity duration-200 ${
               imageLoaded ? "opacity-100" : "opacity-0"
             }`}
