@@ -11,6 +11,13 @@ Canonical plan: `docs/plans/2026-11-13-relaunch-todo.md` (this file tracks the s
 
 ## 0. STATUS — Dec 1 (post-deadline reality)
 
+**Dec 10 update:** no repo movement since Nov 28. Worklist item A investigated:
+the Nov 28 Sepolia factories were deployed from **uncommitted cloud-VM source**
+(ReentrancyGuard etc. not in any commit) and are permanently unverifiable —
+superseded by a redeploy-from-committed-source step (see
+`2026-12-01-operator-worklist.md` §A). New deploy gate: clean worktree + pushed
+commit + `--verify` in the same invocation, for Sepolia AND mainnet.
+
 **Launch did NOT happen on Nov 28.** New target date: undecided. State:
 
 - Merge train executed Nov 28: **#200, #201, #199, #203 all merged into the tip** (18:53–19:07).

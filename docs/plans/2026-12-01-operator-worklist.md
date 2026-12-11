@@ -5,11 +5,23 @@ Agents never hold keys. Run from `packages/collection-contracts` unless noted.
 
 ---
 
-## A. Verify the Sepolia factories (already deployed Nov 28, `verified: false`)
+## A. ~~Verify the Sepolia factories~~ → REDEPLOY Sepolia from committed source
 
-Addresses from `deployments/manifest.json`:
-- 721: `0x71BA8D02b414fA6DBF6F2dB316067B0A11a39781`
-- 1155: `0xeD0e7E10D7F797c6A14567D6f05677e1371efbd1`
+**Superseded Dec 10.** The Nov 28 factories (0x71BA…9781 / 0xeD0e…fbd1) are
+**unverifiable**: deployed from uncommitted source in the Cursor cloud VM (the
+bytecode contains `ReentrancyGuard` + `setMarketplaceApproval`, which don't
+exist in any committed `SuchCollection.sol`). No source reproduces that
+bytecode. Treat them as abandoned test deployments.
+
+**NEW GATE (applies to A, B, C):** deploy only from a clean worktree at a
+pushed commit (`git status` clean, commit on origin), and broadcast with
+`--verify` in the same invocation so source/bytecode can't drift.
+
+Exact commands (see chat 2026-12-01/12-10; deploy script output addresses +
+`record-factory-deployment.mjs` + update `CHAIN_84532_*` Vercel env trio).
+
+- 721: `0x71BA8D02b414fA6DBF6F2dB316067B0A11a39781` — ABANDONED
+- 1155: `0xeD0e7E10D7F797c6A14567D6f05677e1371efbd1` — ABANDONED
 
 Look first (click):
 - https://sepolia.basescan.org/address/0x71BA8D02b414fA6DBF6F2dB316067B0A11a39781#code
@@ -65,16 +77,17 @@ the exact build settings.
 
 ## B. Broadcast + verify Base mainnet factories (the long pole)
 
-```bash
-export PLATFORM_OWNER_ADDRESS=0x...
-export DEPLOYER_PRIVATE_KEY=0x...     # funded with Base ETH for deploy gas
-export BASE_RPC_URL=...               # your archive RPC
-export BASESCAN_API_KEY=0x...
+**Clean-worktree gate applies:** `git status` clean, tip pushed, `--verify` in the same invocation.
 
+```bash
 cd packages/collection-contracts
+mkdir -p lib
+git clone -q --depth 1 --branch v5.1.0 https://github.com/OpenZeppelin/openzeppelin-contracts lib/openzeppelin-contracts
+git clone -q --depth 1 https://github.com/foundry-rs/forge-std lib/forge-std
 forge script script/DeployFactory.s.sol:DeployFactory \
   --rpc-url "$BASE_RPC_URL" \
-  --broadcast --verify -vvvv
+  --broadcast --verify \
+  --etherscan-api-key "$BASESCAN_API_KEY" -vvvv
 ```
 
 The script prints `SuchCollectionFactory (ERC-721) deployed at:` and
