@@ -1,7 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { request, gql } from 'graphql-request';
-import { unstable_cache } from 'next/cache';
-import { pickDisplayTitle } from '~/lib/metadata-display';
 import type { EnrichedAuctionData } from '~/lib/types';
 import {
   getConfiguredSubgraphEndpoints,
@@ -23,7 +21,11 @@ import {
   chainIdsFromSubgraphRows,
   isAmbiguousListingError,
 } from '~/lib/auction-errors';
-import { ensureListingChainId } from '~/lib/server/subgraph-multi-query';
+import {
+  auctionFetchCacheIdentity,
+  getCachedEnrichedListing,
+  LISTING_JSON_CACHE_CONTROL,
+} from '~/lib/server/listing-detail-cache';
 
 // Mainnet metadata + IPFS + cold thumbnail work often exceeds 12–15s; keep headroom below typical platform caps.
 export const maxDuration = 60;
@@ -188,45 +190,6 @@ async function retryWithBackoff<T>(
   throw lastError;
 }
 
-/**
- * Fetch and enrich auction data from subgraph
- * This function is cached for 2 minutes to reduce subgraph load
- * Includes retry logic with exponential backoff for rate limiting
- */
-async function fetchAuctionData(
-  listingId: string,
-  chainId?: number
-): Promise<EnrichedAuctionData | null> {
-  return getAuctionServer(listingId, chainId != null ? { chainId } : undefined);
-}
-
-/** Bust Data Cache when gateway / access token env changes (avoids stale "no image" payloads). */
-function auctionFetchCacheIdentity(): string {
-  return [
-    process.env.PINATA_GATEWAY_URL || '',
-    process.env.NEXT_PUBLIC_PINATA_GATEWAY_URL || '',
-    process.env.PINATA_GATEWAY_ACCESS_TOKEN || '',
-    process.env.PINATA_GATEWAY_KEY || '',
-    'v4',
-  ].join('|');
-}
-
-/**
- * Cached version of fetchAuctionData
- * Cache TTL: 2 minutes (120 seconds) to reduce subgraph rate limiting
- * Second arg is part of the cache key so media env changes invalidate entries.
- */
-const getCachedAuctionData = unstable_cache(
-  async (listingId: string, chainId: number | null, _mediaEnvKey: string) => {
-    return fetchAuctionData(listingId, chainId ?? undefined);
-  },
-  ['auction-data'],
-  {
-    revalidate: 120, // Cache for 2 minutes (120 seconds)
-    tags: ['auction'], // Can be invalidated with revalidateTag('auction')
-  }
-);
-
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ listingId: string }> }
@@ -288,8 +251,11 @@ export async function GET(
     // a stale cached single-chain response would be wrong until TTL expires.
     const loadPromise =
       forceRefresh || chainId == null
-        ? fetchAuctionData(listingId, chainId ?? undefined)
-        : getCachedAuctionData(listingId, chainId, auctionFetchCacheIdentity());
+        ? getAuctionServer(
+            listingId,
+            chainId != null ? { chainId } : undefined
+          )
+        : getCachedEnrichedListing(listingId, chainId, auctionFetchCacheIdentity());
 
     type RaceOk = { kind: 'ok'; data: EnrichedAuctionData | null };
     type RaceTimeout = { kind: 'timeout' };
@@ -329,7 +295,10 @@ export async function GET(
         `[auctions/${listingId}] Cached auction was null — one uncached retry (stale negative cache / indexer race)`
       );
       const retryOutcome = await Promise.race([
-        fetchAuctionData(listingId, chainId ?? undefined)
+        getAuctionServer(
+          listingId,
+          chainId != null ? { chainId } : undefined
+        )
           .then((data): RaceOk => ({ kind: 'ok', data }))
           .catch((err): RaceErr => ({ kind: 'err', err })),
         new Promise<RaceTimeout>((resolve) => setTimeout(() => resolve({ kind: 'timeout' }), timeoutMs)),
@@ -379,7 +348,13 @@ export async function GET(
         success: true,
         auction: enriched,
       },
-      forceRefresh ? { headers: { 'Cache-Control': 'no-store, max-age=0' } } : {}
+      forceRefresh
+        ? { headers: { "Cache-Control": "no-store, max-age=0" } }
+        : {
+            headers: {
+              "Cache-Control": LISTING_JSON_CACHE_CONTROL,
+            },
+          }
     );
   } catch (error: any) {
     console.error('Error fetching auction:', error);

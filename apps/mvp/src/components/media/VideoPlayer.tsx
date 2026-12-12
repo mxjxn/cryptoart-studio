@@ -33,6 +33,9 @@ export function VideoPlayer({ src, poster, className = "", autoPlay = false }: V
   const [isPlayPending, setIsPlayPending] = useState(false);
   const [isVideoReady, setIsVideoReady] = useState(false);
   const [showVideo, setShowVideo] = useState(false);
+  /** Defer binding `src` until play (avoids downloading the full file on every listing visit). */
+  const [videoSrcAttached, setVideoSrcAttached] = useState(autoPlay);
+  const [pendingPlayAfterAttach, setPendingPlayAfterAttach] = useState(false);
   const [posterOpacity, setPosterOpacity] = useState(1);
   const [loop, setLoop] = useState(true);
   
@@ -70,10 +73,47 @@ export function VideoPlayer({ src, poster, className = "", autoPlay = false }: V
     }
   }, []);
 
+  useEffect(() => {
+    setVideoSrcAttached(autoPlay);
+    setPendingPlayAfterAttach(false);
+  }, [src, autoPlay]);
+
+  useEffect(() => {
+    if (!videoSrcAttached) return;
+    const video = videoRef.current;
+    if (!video) return;
+    video.load();
+    if (!pendingPlayAfterAttach && !autoPlay) return;
+    const playPromise = video.play();
+    if (playPromise) {
+      void playPromise
+        .then(() => {
+          setIsPlaying(true);
+          setHasStartedPlaying(true);
+          setIsLoading(false);
+          setIsPlayPending(false);
+          setPendingPlayAfterAttach(false);
+        })
+        .catch(() => {
+          setIsPlayPending(false);
+          setPendingPlayAfterAttach(false);
+        });
+    }
+  }, [videoSrcAttached, pendingPlayAfterAttach, autoPlay, src]);
+
   // Handle play/pause with better error handling and click protection
   const togglePlay = useCallback(async () => {
     const video = videoRef.current;
-    if (!video || playLockRef.current) return;
+    if (playLockRef.current) return;
+
+    if (!videoSrcAttached) {
+      setVideoSrcAttached(true);
+      setPendingPlayAfterAttach(true);
+      setIsPlayPending(true);
+      return;
+    }
+
+    if (!video) return;
 
     // Lock to prevent rapid clicks
     playLockRef.current = true;
@@ -118,7 +158,7 @@ export function VideoPlayer({ src, poster, className = "", autoPlay = false }: V
         playLockTimerRef.current = null;
       }, 300);
     }
-  }, [isPlaying]);
+  }, [isPlaying, videoSrcAttached]);
 
   // Cleanup timer on unmount
   useEffect(() => {
@@ -446,15 +486,15 @@ export function VideoPlayer({ src, poster, className = "", autoPlay = false }: V
         {/* Video element */}
         <video
           ref={videoRef}
-          src={src}
+          src={videoSrcAttached ? src : undefined}
           className={`w-full h-full object-contain cursor-pointer transition-opacity duration-500 ease-in-out ${
             showVideo ? 'opacity-100' : 'opacity-0'
           }`}
           onClick={togglePlay}
           playsInline
           muted={isMuted}
-          autoPlay={autoPlay}
-          preload="auto"
+          autoPlay={false}
+          preload={videoSrcAttached ? "metadata" : "none"}
           loop={loop}
         />
 
@@ -470,6 +510,8 @@ export function VideoPlayer({ src, poster, className = "", autoPlay = false }: V
             <img
               src={poster}
               alt="Video poster"
+              loading="lazy"
+              decoding="async"
               className="w-full h-full object-contain pointer-events-none"
             />
           </div>

@@ -43,15 +43,20 @@ export type UseAuctionOptions = {
   initialFresh?: boolean;
   /** When set, fetches that subgraph only (e.g. `1` for Ethereum mainnet at `/listing/eth/…`). */
   chainId?: number;
+  /** Listing payload from the server page render — skip blocking client fetch on first paint. */
+  initialAuction?: EnrichedAuctionData | null;
 };
 
 export function useAuction(listingId: string | null, options?: UseAuctionOptions) {
   const initialFresh = options?.initialFresh ?? false;
   const chainIdOpt = options?.chainId;
   const initialFreshConsumed = useRef(false);
-  const auctionRef = useRef<EnrichedAuctionData | null>(null);
-  const [auction, setAuction] = useState<EnrichedAuctionData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const hadServerAuction = options?.initialAuction != null;
+  const auctionRef = useRef<EnrichedAuctionData | null>(options?.initialAuction ?? null);
+  const [auction, setAuction] = useState<EnrichedAuctionData | null>(
+    options?.initialAuction ?? null
+  );
+  const [loading, setLoading] = useState(!hadServerAuction);
   const [error, setError] = useState<Error | null>(null);
   /** Set when `GET /api/auctions/:id` returns 409 without `chainId` (same id on multiple chains). */
   const [ambiguousChains, setAmbiguousChains] = useState<number[] | null>(null);
@@ -175,7 +180,12 @@ export function useAuction(listingId: string | null, options?: UseAuctionOptions
 
   useEffect(() => {
     initialFreshConsumed.current = false;
-  }, [listingId, chainIdOpt]);
+    if (options?.initialAuction != null) {
+      setAuction(options.initialAuction);
+      auctionRef.current = options.initialAuction;
+      setLoading(false);
+    }
+  }, [listingId, chainIdOpt, options?.initialAuction]);
 
   useEffect(() => {
     setAmbiguousChains(null);
@@ -187,8 +197,13 @@ export function useAuction(listingId: string | null, options?: UseAuctionOptions
       return;
     }
 
+    // SSR supplied data: revalidate in background without bypassing server/browser cache.
+    if (options?.initialAuction != null && refreshKey === 0) {
+      void fetchAuction(false);
+      return;
+    }
     void fetchAuction();
-  }, [listingId, refreshKey, chainIdOpt, fetchAuction]);
+  }, [listingId, refreshKey, chainIdOpt, fetchAuction, options?.initialAuction]);
 
   const refetch = useCallback((forceRefresh = true) => {
     if (forceRefresh) {
@@ -225,7 +240,7 @@ export function useAuction(listingId: string | null, options?: UseAuctionOptions
 
       inFlight = true;
       try {
-        await fetchAuction(true);
+        await fetchAuction(false);
       } finally {
         inFlight = false;
       }
@@ -234,7 +249,6 @@ export function useAuction(listingId: string | null, options?: UseAuctionOptions
     const interval = setInterval(() => {
       void poll();
     }, pollMs);
-    void poll();
 
     const onVisibilityChange = () => {
       if (

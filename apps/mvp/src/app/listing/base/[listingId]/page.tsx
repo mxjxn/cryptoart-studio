@@ -1,24 +1,16 @@
-import { Suspense } from "react";
 import { Metadata } from "next";
 import { APP_NAME } from "~/lib/constants";
 import { getMiniAppEmbedMetadata, normalizeUrl } from "~/lib/utils";
 import { getRequestSiteUrl } from "~/lib/server/request-site-url";
 import { BASE_CHAIN_ID } from "~/lib/server/subgraph-endpoints";
+import { prepareListingDetailPage } from "~/lib/server/listing-detail-page";
 import AuctionDetailClient from "../../[listingId]/AuctionDetailClient";
 
-function ListingBaseDetailFallback() {
-  return (
-    <div className="listing-detail-page min-h-screen bg-neutral-50 text-neutral-900 flex flex-col items-center justify-center gap-4">
-      <div className="flex items-center gap-2">
-        <div className="h-4 w-4 animate-spin rounded-full border-2 border-neutral-400 border-t-transparent" />
-        <p className="text-neutral-600">Loading Base listing…</p>
-      </div>
-    </div>
-  );
-}
+export const revalidate = 120;
 
 interface ListingBasePageProps {
   params: Promise<{ listingId: string }>;
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }
 
 export async function generateMetadata({
@@ -83,7 +75,10 @@ export async function generateMetadata({
   }
 }
 
-export default async function ListingBasePage({ params }: ListingBasePageProps) {
+export default async function ListingBasePage({
+  params,
+  searchParams,
+}: ListingBasePageProps) {
   let listingId: string;
   try {
     const resolvedParams = await params;
@@ -97,9 +92,19 @@ export default async function ListingBasePage({ params }: ListingBasePageProps) 
     );
   }
 
+  const resolvedSearchParams = await searchParams;
+  const { initialAuction } = await prepareListingDetailPage({
+    listingId,
+    currentPath: `/listing/base/${listingId}`,
+    searchParams: resolvedSearchParams,
+    listingApiChainId: BASE_CHAIN_ID,
+  });
+
   return (
-    <Suspense fallback={<ListingBaseDetailFallback />}>
-      <AuctionDetailClient listingId={listingId} listingApiChainId={BASE_CHAIN_ID} />
-    </Suspense>
+    <AuctionDetailClient
+      listingId={listingId}
+      listingApiChainId={BASE_CHAIN_ID}
+      initialAuction={initialAuction}
+    />
   );
 }

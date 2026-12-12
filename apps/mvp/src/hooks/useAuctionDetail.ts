@@ -253,10 +253,12 @@ export function useAuctionDetail({
   listingId,
   listingApiChainId,
   referralAddress,
+  initialAuction = null,
 }: {
   listingId: string;
   listingApiChainId?: number;
   referralAddress?: string | null;
+  initialAuction?: EnrichedAuctionData | null;
 }): UseAuctionDetailReturn {
   const { address, isConnected } = useEffectiveAddress();
   const router = useRouter();
@@ -282,7 +284,7 @@ export function useAuctionDetail({
     ambiguousChains,
     refetch: refetchAuction,
     updateAuction,
-  } = useAuction(listingId, { chainId: listingApiChainId });
+  } = useAuction(listingId, { chainId: listingApiChainId, initialAuction });
 
   // Derive the effective chain from the resolved auction so that write calls
   // always target the chain the listing actually lives on, even when the page
@@ -331,9 +333,9 @@ export function useAuctionDetail({
     // The null check is only a loading guard — not a listing-type filter.
     if (!auction) return [];
     const hero =
-      auction.detailThumbnailUrl ?? auction.thumbnailUrl ?? auction.image;
-    // Build ordered fallback candidates after the primary hero URL
-    const candidates = [auction.thumbnailUrl, auction.image];
+      auction.thumbnailUrl ?? auction.detailThumbnailUrl ?? auction.image;
+    // After the small cached thumb, try higher-res variants (not another full IPFS pull first).
+    const candidates = [auction.detailThumbnailUrl, auction.image];
     const seen = new Set<string>(hero ? [hero] : []);
     const result: string[] = [];
     for (const u of candidates) {
@@ -373,7 +375,7 @@ export function useAuctionDetail({
 
   const [pageStatus, setPageStatus] = useState<
     "building" | "ready" | "not_found" | "error" | "ambiguous" | null
-  >(null);
+  >(initialAuction ? "ready" : null);
   const [pageStatusAmbiguousChains, setPageStatusAmbiguousChains] = useState<
     number[] | null
   >(null);
@@ -1963,7 +1965,7 @@ export function useAuctionDetail({
     Number.isFinite(auction.chainId) &&
     auction.chainId !== listingApiChainId;
   const listingHeroImageUrl =
-    auction?.detailThumbnailUrl ?? auction?.thumbnailUrl ?? auction?.image;
+    auction?.thumbnailUrl ?? auction?.detailThumbnailUrl ?? auction?.image;
   const listingFullscreenImageUrl =
     auction?.detailThumbnailUrl ?? auction?.image ?? auction?.thumbnailUrl;
   const hasBid = bidCount > 0 || !!auction?.highestBid;

@@ -1,24 +1,16 @@
-import { Suspense } from "react";
 import { Metadata } from "next";
 import { APP_NAME } from "~/lib/constants";
 import { getMiniAppEmbedMetadata, normalizeUrl } from "~/lib/utils";
 import { getRequestSiteUrl } from "~/lib/server/request-site-url";
 import { ETHEREUM_MAINNET_CHAIN_ID } from "~/lib/server/subgraph-endpoints";
+import { prepareListingDetailPage } from "~/lib/server/listing-detail-page";
 import AuctionDetailClient from "../../[listingId]/AuctionDetailClient";
 
-function ListingEthDetailFallback() {
-  return (
-    <div className="listing-detail-page min-h-screen bg-neutral-50 text-neutral-900 flex flex-col items-center justify-center gap-4">
-      <div className="flex items-center gap-2">
-        <div className="h-4 w-4 animate-spin rounded-full border-2 border-neutral-400 border-t-transparent" />
-        <p className="text-neutral-600">Loading Ethereum listing…</p>
-      </div>
-    </div>
-  );
-}
+export const revalidate = 120;
 
 interface ListingEthPageProps {
   params: Promise<{ listingId: string }>;
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }
 
 export async function generateMetadata({ params }: ListingEthPageProps): Promise<Metadata> {
@@ -81,7 +73,10 @@ export async function generateMetadata({ params }: ListingEthPageProps): Promise
   }
 }
 
-export default async function ListingEthPage({ params }: ListingEthPageProps) {
+export default async function ListingEthPage({
+  params,
+  searchParams,
+}: ListingEthPageProps) {
   let listingId: string;
   try {
     const resolvedParams = await params;
@@ -95,12 +90,19 @@ export default async function ListingEthPage({ params }: ListingEthPageProps) {
     );
   }
 
+  const resolvedSearchParams = await searchParams;
+  const { initialAuction } = await prepareListingDetailPage({
+    listingId,
+    currentPath: `/listing/eth/${listingId}`,
+    searchParams: resolvedSearchParams,
+    listingApiChainId: ETHEREUM_MAINNET_CHAIN_ID,
+  });
+
   return (
-    <Suspense fallback={<ListingEthDetailFallback />}>
-      <AuctionDetailClient
-        listingId={listingId}
-        listingApiChainId={ETHEREUM_MAINNET_CHAIN_ID}
-      />
-    </Suspense>
+    <AuctionDetailClient
+      listingId={listingId}
+      listingApiChainId={ETHEREUM_MAINNET_CHAIN_ID}
+      initialAuction={initialAuction}
+    />
   );
 }
