@@ -42,6 +42,7 @@ export {
   listingThemeOverride,
   marketLayoutSnapshots,
   // Collection tables
+  collectionDrafts,
   collections,
   collectionTokens,
   collectionDeployments,
@@ -49,6 +50,15 @@ export {
   collectionRoyalties,
   transferEvents,
   indexedContracts,
+  siweNonces,
+  walletSessions,
+  roleGrants,
+  auditEvents,
+  exhibitions,
+  exhibitionItems,
+  exhibitionSlots,
+  uploadJobs,
+  paymentReceipts,
 } from './client';
 export type { 
   UserCacheData, 
@@ -90,6 +100,7 @@ export type {
   ListingSellerThemeRow,
   ListingThemeOverrideRow,
   MarketLayoutSnapshotData,
+  CollectionDraftData,
 } from './schema';
 
 // Re-export common drizzle-orm functions to ensure type compatibility
