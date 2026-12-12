@@ -3,6 +3,7 @@
 
 # Dependencies
 node_modules
+.pnpm-store
 
 # Build outputs
 dist
@@ -50,3 +51,7 @@ broadcast/
 package-lock.json
 .vercel
 .env*.local
+.env*
+
+# Local DB dumps (never upload / commit)
+backups/

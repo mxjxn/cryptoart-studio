@@ -1,0 +1,81 @@
+{
+  "generatedAt": "2026-11-28T19:33:13.033Z",
+  "gitCommit": "54aac7a4788fc07a1ac077db9ba8c5304df88298",
+  "solc": "0.8.27",
+  "optimizer": {
+    "enabled": true,
+    "runs": 200
+  },
+  "chains": [
+    {
+      "chainId": 84532,
+      "name": "base-sepolia",
+      "startBlock": 64862415,
+      "factories": {
+        "erc721": "0x71BA8D02b414fA6DBF6F2dB316067B0A11a39781",
+        "erc1155": "0xeD0e7E10D7F797c6A14567D6f05677e1371efbd1"
+      },
+      "deployTxHashes": {
+        "erc721": "0x29dc6fc579c944d5a55131baa739a419bb65f688ce4358d125166c365278892e",
+        "erc1155": "0x80f90f2a20c49b26c6d973750cf589022bb70267d05024b5c61aab53cfc3df42"
+      },
+      "verified": {
+        "erc721": false,
+        "erc1155": false
+      },
+      "notes": "Preview/test chain for branch deploys before Base/Eth mainnet."
+    },
+    {
+      "chainId": 8453,
+      "name": "base",
+      "startBlock": 0,
+      "factories": {
+        "erc721": null,
+        "erc1155": null
+      },
+      "deployTxHashes": {
+        "erc721": null,
+        "erc1155": null
+      },
+      "verified": {
+        "erc721": false,
+        "erc1155": false
+      }
+    },
+    {
+      "chainId": 1,
+      "name": "ethereum",
+      "startBlock": 0,
+      "factories": {
+        "erc721": null,
+        "erc1155": null
+      },
+      "deployTxHashes": {
+        "erc721": null,
+        "erc1155": null
+      },
+      "verified": {
+        "erc721": false,
+        "erc1155": false
+      }
+    },
+    {
+      "chainId": 31337,
+      "name": "anvil",
+      "startBlock": 0,
+      "factories": {
+        "erc721": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+        "erc1155": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512"
+      },
+      "deployTxHashes": {
+        "erc721": null,
+        "erc1155": null
+      },
+      "verified": {
+        "erc721": false,
+        "erc1155": false
+      },
+      "notes": "Filled by script/e2e-local.sh; addresses are deterministic for a fresh anvil."
+    }
+  ]
+}
